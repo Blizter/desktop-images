@@ -81,7 +81,7 @@ jobs:
     runs-on: desktop-images-vm
     timeout-minutes: 120
     permissions:
-      contents: read
+      contents: write # the release that carries the disk (last step)
       packages: write
     env:
       CRANE_VERSION: v0.22.1
@@ -145,3 +145,31 @@ jobs:
         run: |
           oras push "ghcr.io/blizter/desktop-work-vm:$VERSION" \
             --artifact-type application/vnd.blizter.desktop-vm-disk disk.qcow2:application/x-qemu-disk
+      # The same disk at a plain HTTPS address, as a release asset: a hypervisor downloads its
+      # images by itself and cannot pull from a registry (the lab's iac/2-proxmox). The release
+      # notes carry the checksum to pin there. A release that exists (a manual re-run) is reused
+      # and its asset kept.
+      # ponytail: a release asset stops at 2 GiB (the disk is 1.4). Past that: split, or serve
+      # the registry's blob through something that speaks plain HTTPS.
+      - name: Release
+        working-directory: /work/out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
+          auth="Authorization: Bearer $TOKEN"
+          sum=$(sha256sum disk.qcow2 | cut -d' ' -f1)
+          field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+          if ! release=$(curl -fsS -H "$auth" "$api/tags/vm-$VERSION"); then
+            release=$(curl -fsS -H "$auth" "$api" -d "{\"tag_name\": \"vm-$VERSION\", \"target_commitish\": \"$GITHUB_SHA\", \"name\": \"VM disk $VERSION\", \"body\": \"sha256: $sum\", \"prerelease\": true}")
+          fi
+          name=desktop-work-vm-$VERSION.qcow2
+          if echo "$release" | python3 -c 'import json, sys; sys.exit(sys.argv[1] not in [a["name"] for a in json.load(sys.stdin)["assets"]])' "$name"; then
+            echo "release vm-$VERSION already has $name: kept"
+            exit 0
+          fi
+          upload=$(echo "$release" | field upload_url)
+          curl -fsS -H "$auth" -H 'Content-Type: application/octet-stream' --data-binary @disk.qcow2 \
+            "${upload%%\{*}?name=$name" | field browser_download_url
+          echo "sha256: $sum"
