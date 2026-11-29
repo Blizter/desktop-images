@@ -161,7 +161,7 @@ jobs:
           auth="Authorization: Bearer $TOKEN"
           sum=$(sha256sum disk.qcow2 | cut -d' ' -f1)
           field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
-          if ! release=$(curl -fsS -H "$auth" "$api/tags/vm-$VERSION"); then
+          if ! release=$(curl -fsS -H "$auth" "$api/tags/vm-$VERSION" 2>/dev/null); then
             release=$(curl -fsS -H "$auth" "$api" -d "{\"tag_name\": \"vm-$VERSION\", \"target_commitish\": \"$GITHUB_SHA\", \"name\": \"VM disk $VERSION\", \"body\": \"sha256: $sum\", \"prerelease\": true}")
           fi
           name=desktop-work-vm-$VERSION.qcow2
@@ -170,6 +170,8 @@ jobs:
             exit 0
           fi
           upload=$(echo "$release" | field upload_url)
-          curl -fsS -H "$auth" -H 'Content-Type: application/octet-stream' --data-binary @disk.qcow2 \
+          # -T streams the file; --data-binary reads all of it into memory first (1.4 GiB: the
+          # runner ran out).
+          curl -fsS -X POST -H "$auth" -H 'Content-Type: application/octet-stream' -T disk.qcow2 \
             "${upload%%\{*}?name=$name" | field browser_download_url
           echo "sha256: $sum"
