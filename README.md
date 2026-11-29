@@ -20,6 +20,8 @@ that will run as full VMs, for hardware a container's VM can't pass through (a G
 [mkosi](https://github.com/systemd/mkosi) (`vm/mkosi.conf`) takes the published work image's
 files and adds a kernel, systemd and systemd-boot. Published as an OCI artifact holding
 `disk.qcow2` (zstd-compressed clusters): `oras pull ghcr.io/blizter/desktop-work-vm:<tag>`.
+The same file is attached to the release `vm-<tag>` (`desktop-work-vm-<tag>.qcow2`, its sha256 in
+the notes), for a hypervisor that downloads its images over plain HTTPS.
 
 In a VM the desktop starts as it does in a pod, from the same contract (`vm/mkosi.extra/`):
 cloud-init writes the session's settings (`/etc/windbreak/session.env`) and the account and
