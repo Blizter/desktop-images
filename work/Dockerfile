@@ -8,11 +8,16 @@
 # checkov:skip=CKV_DOCKER_2: Kubernetes ignores HEALTHCHECK; windbreak reads the pod's Ready condition
 # checkov:skip=CKV_DOCKER_4: the one ADD fetches Element's signing key and checks it with --checksum
 ARG KYBER_VERSION=0.29.0
+# The commits the 0.29.0 tags name, read 2026-12-01 (tags and commits both of 2026-10-08). Upstream
+# leaves its tags unprotected, so a moved tag fails the build instead of changing it. A new
+# KYBER_VERSION takes new ones: git ls-remote https://gitlab.com/kyber/<repo>.git 'refs/tags/<v>^{}'
+ARG KYSDK_COMMIT=ebca32a08f6488ea23750943ded52119efd584d6
+ARG KYBER_WEB_COMMIT=02b32fa0c748b6388bdb2e2704603c39f91a1283
 
 # Stages: sources (toolchain + Kyber's trees), then kymedia, kynput and web in parallel (none
 # reads another's output), then kyber, where kycontroller links kymedia's and kynput's.
 FROM debian:trixie-slim AS sources
-ARG KYBER_VERSION
+ARG KYBER_VERSION KYSDK_COMMIT KYBER_WEB_COMMIT
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # kyber-desktop README, "Debian: Install required system packages", without `build-dep vlc` (no
@@ -70,11 +75,15 @@ RUN gh=https://github.com \
     && rm /tmp/*.tgz \
     && cargo cbuild --version && wasm-bindgen --version && wasm-opt --version
 
-# Sources at the release tag. VLC and its Android binding are client-only: their submodules
-# are left out, everything else is fetched as pinned.
+# Sources at the release tag, checked against the pinned commits (the submodules follow from
+# them). VLC and its Android binding are client-only: their submodules are left out, everything
+# else is fetched as pinned.
 WORKDIR /src
-RUN for repo in core/kysdk apps/kyber-web; do \
+RUN for pin in "core/kysdk $KYSDK_COMMIT" "apps/kyber-web $KYBER_WEB_COMMIT"; do \
+        repo=${pin% *} commit=${pin#* }; \
         git clone --quiet --depth 1 --branch "$KYBER_VERSION" "https://gitlab.com/kyber/$repo.git"; \
+        got=$(git -C "${repo#*/}" rev-parse HEAD); \
+        [ "$got" = "$commit" ] || { echo "$repo $KYBER_VERSION is $got, pinned $commit" >&2; exit 1; }; \
     done \
     && for tree in kysdk kyber-web; do \
         git -C "$tree" \
