@@ -10,8 +10,11 @@ of the streaming software asks us to offer.
 | `ghcr.io/blizter/desktop-work` | `work/` | KDE Plasma on a virtual screen, Firefox ESR, LibreOffice (Writer, Calc, Impress), VLC, the Nextcloud client, Element (Matrix), Dolphin, Konsole, KWrite; the Kyber 0.29.0 server and web client |
 
 Built by `.github/workflows/images.yml` on our own runners, tagged `0.1.0-dev.<run>.g<short sha>`;
-pushes to `main` publish. The images themselves are private: they are configured for our lab
-(`work/element/config.json` names its Matrix server).
+pushes to `main` publish. The container images are private packages; the VM disk attached to
+each `vm-<tag>` release (below) is public, like this repository. Neither holds a secret: the
+session's settings, account and keys arrive at start (in a pod from the session operator, in a
+VM through cloud-init). Both are configured for our lab, so they show its names (e.g.
+`work/element/config.json` names its Matrix server).
 
 ## VM disks
 
