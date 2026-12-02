@@ -27,13 +27,6 @@ need KYBER_OIDC_ISSUER
 need KYBER_OIDC_CLIENT_ID
 need KYBER_OIDC_ALLOWED_IDENTIFIERS "an empty list lets any user of the realm in"
 
-port=${KYBER_PORT:-8443}
-geometry=${SCREEN_GEOMETRY:-1920x1080}
-scratch=/tmp/desktop
-export XDG_RUNTIME_DIR=$scratch/run
-mkdir -p "$scratch/run" /tmp/kyber /tmp/xkb
-chmod 700 "$scratch" "$scratch/run" /tmp/kyber
-
 # TOML strings and string lists from environment values.
 quote() {
 	local v=${1//\\/\\\\}
@@ -48,6 +41,22 @@ quote_list() {
 	done
 	printf '[%s]' "$out"
 }
+
+# Checked after parsing, not just set: "," or " " passes need() and would render [].
+allowed=$(quote_list "$KYBER_OIDC_ALLOWED_IDENTIFIERS")
+if [ "$allowed" = "[]" ]; then
+	echo "start-desktop: KYBER_OIDC_ALLOWED_IDENTIFIERS holds no identifier: an empty list lets any user of the realm in" >&2
+	exit 1
+fi
+port=${KYBER_PORT:-8443}
+case $port in
+*[!0-9]*) echo "start-desktop: KYBER_PORT must be a port number" >&2; exit 1 ;;
+esac
+geometry=${SCREEN_GEOMETRY:-1920x1080}
+scratch=/tmp/desktop
+export XDG_RUNTIME_DIR=$scratch/run
+mkdir -p "$scratch/run" /tmp/kyber /tmp/xkb
+chmod 700 "$scratch" "$scratch/run" /tmp/kyber
 
 # The page's TLS key: the one given, or one made for this session and gone with /tmp. (The
 # stream's certificate is Kyber's own, generated at start and pinned by the client.)
@@ -99,7 +108,7 @@ issuer = $(quote "$KYBER_OIDC_ISSUER")
 client_id = $(quote "$KYBER_OIDC_CLIENT_ID")
 audience = $(quote "${KYBER_OIDC_AUDIENCE:-$KYBER_OIDC_CLIENT_ID}")
 identity_claim = "sub"
-allowed_identifiers = $(quote_list "$KYBER_OIDC_ALLOWED_IDENTIFIERS")
+allowed_identifiers = $allowed
 
 [kynputserver]
 clipboard_allow_copy = false
