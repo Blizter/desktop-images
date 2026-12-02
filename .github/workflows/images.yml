@@ -23,9 +23,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Scan full history for secrets
+        env:
+          BETTERLEAKS_VERSION: 1.10.1
+          BETTERLEAKS_SHA256: c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+            echo "secret scan: shallow clone (set fetch-depth: 0)" >&2
+            exit 1
+          fi
+          archive="/tmp/betterleaks_$BETTERLEAKS_VERSION.tar.gz"
+          curl -fsSLo "$archive" \
+            "https://github.com/betterleaks/betterleaks/releases/download/v$BETTERLEAKS_VERSION/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$BETTERLEAKS_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C /tmp betterleaks
+          export PATH="/tmp:$PATH"
+          betterleaks git --redact --no-banner --exit-code 1 .
       - uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
         env:
-          SKIP: betterleaks # scans staged changes only: nothing to scan in CI
+          SKIP: betterleaks # staged-only hook stays local; the step above scans full history
 
   work:
     name: work image
@@ -145,10 +164,9 @@ jobs:
         run: |
           oras push "ghcr.io/blizter/desktop-work-vm:$VERSION" \
             --artifact-type application/vnd.blizter.desktop-vm-disk disk.qcow2:application/x-qemu-disk
-      # The same disk at a plain HTTPS address, as a release asset: a hypervisor downloads its
-      # images by itself and cannot pull from a registry (the lab's iac/2-proxmox). The release
-      # notes carry the checksum to pin there. A release that exists (a manual re-run) is reused
-      # and its asset kept.
+      # The same disk at a plain HTTPS address, as a release asset, for a hypervisor that downloads
+      # its images itself, such as the Incus provider of handoff 07. The release notes carry the
+      # checksum to pin there. A release that exists (a manual re-run) is reused and its asset kept.
       # ponytail: a release asset stops at 2 GiB (the disk is 1.4). Past that: split, or serve
       # the registry's blob through something that speaks plain HTTPS.
       - name: Release
