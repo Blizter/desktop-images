@@ -19,6 +19,7 @@ ARG KYBER_WEB_COMMIT=02b32fa0c748b6388bdb2e2704603c39f91a1283
 FROM debian:trixie-slim AS sources
 ARG KYBER_VERSION KYSDK_COMMIT KYBER_WEB_COMMIT
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --chmod=755 work/cargo-cached /usr/local/bin/
 
 # kyber-desktop README, "Debian: Install required system packages", without `build-dep vlc` (no
 # client). That build-dep also brought what the server needs: the libraries kymedia's FFmpeg
@@ -104,6 +105,8 @@ ENV PKG_CONFIG_PATH=$KYBER/lib/pkgconfig:$KYBER/lib/x86_64-linux-gnu/pkgconfig:$
 # a rebuilt apt layer with the same gcc still hits. Cargo's registry and each project's target/
 # are cache mounts too, at the paths Kyber's scripts expect, one registry per stage: cargo's lock
 # lives in CARGO_HOME, outside the mount, so parallel stages sharing one raced ("File exists").
+# A target is usable only with its .complete stamp: an interrupted writer can leave fingerprints
+# intact but rlibs truncated, so each cargo RUN clears an unstamped target.
 ENV PATH=/usr/lib/ccache:$PATH CCACHE_DIR=/ccache CCACHE_MAXSIZE=10G CCACHE_BASEDIR=/src \
     CCACHE_COMPILERCHECK=content
 
@@ -114,21 +117,23 @@ WORKDIR /src/kysdk/kymedia
 RUN --mount=type=cache,id=ccache,target=/ccache \
     --mount=type=cache,id=cargo-registry-kymedia,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kymedia,target=/opt/cargo/git \
-    --mount=type=cache,id=target-kymedia,target=/src/kysdk/kymedia/target \
+    --mount=type=cache,id=target-kymedia,target=/src/kysdk/kymedia/target,sharing=locked \
     --mount=type=cache,id=meson-packagecache,target=/src/kysdk/kymedia/subprojects/packagecache \
-    ./build-kyaudioreg.sh -p linux -o "$KYBER" \
-    && cp -a subprojects/packagefiles/libavconv/. subprojects/libavconv/ \
-    && PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH:$(pkg-config --variable pc_path pkg-config)" \
-        meson setup build --prefix "$KYBER" --buildtype=release --wrap-mode=forcefallback \
-            -Dbuild_server=enabled -Dbuild_client=disabled \
-    && meson compile -C build \
-    && meson install -C build
+    cargo-cached /src/kysdk/kymedia/target bash -c \
+        "./build-kyaudioreg.sh -p linux -o \"$KYBER\" \
+        && cp -a subprojects/packagefiles/libavconv/. subprojects/libavconv/ \
+        && PKG_CONFIG_LIBDIR=\"$PKG_CONFIG_PATH:$(pkg-config --variable pc_path pkg-config)\" \
+            meson setup build --prefix \"$KYBER\" --buildtype=release --wrap-mode=forcefallback \
+                -Dbuild_server=enabled -Dbuild_client=disabled \
+        && meson compile -C build \
+        && meson install -C build"
 RUN --mount=type=cache,id=ccache,target=/ccache \
     --mount=type=cache,id=cargo-registry-kymedia,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kymedia,target=/opt/cargo/git \
-    --mount=type=cache,id=target-kymedia,target=/src/kysdk/kymedia/target \
-    AVCONV_INCLUDE_DIR=$KYBER/include AVCONV_LIB_DIR=$KYBER/lib cargo build -p kyavserver --release \
-    && install -D target/release/kyavserver "$KYBER/bin/kyavserver"
+    --mount=type=cache,id=target-kymedia,target=/src/kysdk/kymedia/target,sharing=locked \
+    cargo-cached /src/kysdk/kymedia/target bash -c \
+        "AVCONV_INCLUDE_DIR=$KYBER/include AVCONV_LIB_DIR=$KYBER/lib cargo build -p kyavserver --release \
+        && install -D target/release/kyavserver \"$KYBER/bin/kyavserver\""
 
 # kynput (kynputserver), its own script as it is: it builds its own SDL2 and reads nothing of
 # kymedia's, so it runs alongside.
@@ -142,8 +147,8 @@ RUN git apply /tmp/kynput-xtest-input.patch
 RUN --mount=type=cache,id=ccache-kynput,target=/ccache \
     --mount=type=cache,id=cargo-registry-kynput,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kynput,target=/opt/cargo/git \
-    --mount=type=cache,id=target-kynput,target=/src/kysdk/kynput/target \
-    ./build-linux.sh -o "$KYBER"
+    --mount=type=cache,id=target-kynput,target=/src/kysdk/kynput/target,sharing=locked \
+    cargo-cached /src/kysdk/kynput/target ./build-linux.sh -o "$KYBER"
 
 # The web client (wasm and pnpm, nothing from $KYBER), alongside too.
 FROM sources AS web
@@ -154,10 +159,10 @@ COPY work/patches/kyber-web-portal-login.patch work/patches/kyber-web-audio-buff
 RUN git apply /tmp/kyber-web-portal-login.patch /tmp/kyber-web-audio-buffer.patch
 RUN --mount=type=cache,id=cargo-registry-web,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-web,target=/opt/cargo/git \
-    --mount=type=cache,id=target-web,target=/src/kyber-web/target \
+    --mount=type=cache,id=target-web,target=/src/kyber-web/target,sharing=locked \
     --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     --mount=type=cache,id=corepack,target=/root/.cache/node/corepack \
-    ./build-wasm.sh
+    cargo-cached /src/kyber-web/target ./build-wasm.sh
 # The page loads chart.js (its statistics graphs) from a public CDN: a desktop's page shouldn't
 # need the internet, nor tell a third party who opens one. Serve the same file, checked, from
 # the image (patches/README.md). A new Kyber naming another version fails here.
@@ -183,8 +188,8 @@ WORKDIR /src/kysdk/kyctl
 RUN --mount=type=cache,id=ccache-kyber,target=/ccache \
     --mount=type=cache,id=cargo-registry-kyber,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kyber,target=/opt/cargo/git \
-    --mount=type=cache,id=target-kyctl,target=/src/kysdk/kyctl/target \
-    ./build-linux.sh -s -o "$KYBER" build-kycontroller
+    --mount=type=cache,id=target-kyctl,target=/src/kysdk/kyctl/target,sharing=locked \
+    cargo-cached /src/kysdk/kyctl/target ./build-linux.sh -s -o "$KYBER" build-kycontroller
 COPY --from=web /src/kyber-web/html $KYBER/webclient
 
 # Only what runs: binaries, the libraries Kyber built, the web client.
