@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+    echo "usage: cargo-cached <target-dir> <command> [args...]" >&2
+    exit 64
+fi
+
+target=$1
+shift
+stamp="$target/.complete"
+
+sync_cache() {
+    local phase=$1
+    local started
+    started=$(date +%s%3N)
+    sync -f "$target"
+    echo "cargo cache: $phase sync took $(( $(date +%s%3N) - started )) ms"
+}
+
+if [ ! -e "$stamp" ]; then
+    echo "cargo cache: completion stamp missing; emptying $target"
+    find "$target" -mindepth 1 -delete
+fi
+rm -f "$stamp"
+sync_cache pre-build
+"$@"
+sync_cache post-build
+touch "$stamp"
+sync_cache stamp
