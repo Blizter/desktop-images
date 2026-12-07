@@ -232,6 +232,11 @@ jobs:
           fi
           export_pid=$!
           # mkosi's tools, from the runner's Ubuntu instead of a tools tree it would build each run.
+          if ! apt-cache show gptfdisk >/dev/null 2>&1; then
+            apt-get install -y -qq --no-install-recommends software-properties-common >/dev/null
+            add-apt-repository -y universe
+            apt-get update -qq
+          fi
           apt-get install -y -qq --no-install-recommends \
             debian-archive-keyring systemd-repart systemd-ukify systemd-boot systemd-boot-efi \
             dosfstools mtools cpio zstd kmod qemu-utils gptfdisk python3-venv >/dev/null
