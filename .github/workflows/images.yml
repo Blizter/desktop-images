@@ -232,14 +232,17 @@ jobs:
           fi
           export_pid=$!
           # mkosi's tools, from the runner's Ubuntu instead of a tools tree it would build each run.
-          if ! apt-cache show gptfdisk >/dev/null 2>&1; then
+          sgdisk_package=gptfdisk
+          if apt-cache show gdisk >/dev/null 2>&1; then
+            sgdisk_package=gdisk
+          elif ! apt-cache show gptfdisk >/dev/null 2>&1; then
             apt-get install -y -qq --no-install-recommends software-properties-common >/dev/null
             add-apt-repository -y universe
             apt-get update -qq
           fi
           apt-get install -y -qq --no-install-recommends \
             debian-archive-keyring systemd-repart systemd-ukify systemd-boot systemd-boot-efi \
-            dosfstools mtools cpio zstd kmod qemu-utils gptfdisk python3-venv >/dev/null
+            dosfstools mtools cpio zstd kmod qemu-utils "$sgdisk_package" python3-venv >/dev/null
           python3 -m venv /opt/mkosi
           /opt/mkosi/bin/pip install -q "git+https://github.com/systemd/mkosi@$MKOSI_COMMIT"
           if [ "$GITHUB_REF" = refs/heads/main ] || [ -n "${{ inputs.work_tag }}" ]; then
