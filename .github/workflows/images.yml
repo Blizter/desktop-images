@@ -66,6 +66,37 @@ jobs:
           SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/system:/etc/systemd/system" \
             systemd-analyze verify --man=no --recursive-errors=no \
             "$work/units/windbreak-desktop.service" "$work/units/windbreak-home.service"
+      - name: Test extrausers root lookup in Debian trixie
+        run: |
+          docker run --rm -v "$PWD:/src:ro" debian:trixie-slim bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends \
+              build-essential ca-certificates curl libnss-extrausers patch >/dev/null
+            printf "lab-admin:x:1000:1000:Lab Admin:/home/user:/bin/bash\n" >/var/lib/extrausers/passwd
+            printf "lab-admin:x:1000:\n" >/var/lib/extrausers/group
+            sed -i -E "s/^(passwd|group):([[:space:]]+)files/\1:\2extrausers files/" /etc/nsswitch.conf
+            echo "before: $(getent passwd 0); $(getent group 0)"
+            ls -ln /etc/passwd; ls -l /etc/passwd
+            test "$(getent passwd 0 | cut -d: -f1)" = lab-admin
+            curl -fsSLO https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6.orig.tar.gz
+            curl -fsSLO https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6-6.debian.tar.xz
+            echo "6a37c3cf6ff5dfd46b1b3127e1226404e43185fa73cd40e8144d5f7736eee9f0  libnss-extrausers_0.6.orig.tar.gz" | sha256sum -c -
+            echo "a37572ff5b1e056e8ff2e0dbdc1c114d32a30660dbf739a87c7fa64f045f76a3  libnss-extrausers_0.6-6.debian.tar.xz" | sha256sum -c -
+            tar -xf libnss-extrausers_0.6.orig.tar.gz
+            tar -xf libnss-extrausers_0.6-6.debian.tar.xz -C libnss-extrausers-0.6
+            cd libnss-extrausers-0.6
+            while read -r patch; do patch -p1 < "debian/patches/$patch"; done < debian/patches/series
+            patch -p1 </src/work/libnss-extrausers-uid0.patch
+            make
+            install -m 644 libnss_extrausers.so.2 /usr/lib/libnss_extrausers.so.2
+            echo "after: $(getent passwd 0); $(getent group 0)"
+            ls -ln /etc/passwd; ls -l /etc/passwd
+            test "$(id -nu 0)" = root
+            test "$(id -nu 1000)" = lab-admin
+            test "$(getent group 0 | cut -d: -f1)" = root
+            test "$(getent group 1000 | cut -d: -f1)" = lab-admin
+          '
 
   work:
     name: work image
