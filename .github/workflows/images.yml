@@ -136,7 +136,7 @@ jobs:
           # mkosi's tools, from the runner's Ubuntu instead of a tools tree it would build each run.
           apt-get install -y -qq --no-install-recommends \
             debian-archive-keyring systemd-repart systemd-ukify systemd-boot systemd-boot-efi \
-            dosfstools mtools cpio zstd kmod qemu-utils python3-venv >/dev/null
+            dosfstools mtools cpio zstd kmod qemu-utils gptfdisk python3-venv >/dev/null
           python3 -m venv /opt/mkosi
           /opt/mkosi/bin/pip install -q "git+https://github.com/systemd/mkosi@$MKOSI_COMMIT"
           curl -fsSLo /tmp/oras.tgz \
@@ -155,9 +155,26 @@ jobs:
       - name: qcow2
         working-directory: /work/out
         run: |
+          set -euo pipefail
+          # repart sizes the disk to its partitions. Round up so a consumer can grow the disk and
+          # move the backup GPT without overlapping the last partition (Incus does both).
+          rounded_size=$(qemu-img info --output=json desktop-work.raw | python3 -c \
+            'import json, sys; size = json.load(sys.stdin)["virtual-size"]; print(-(-size // 2**30) * 2**30)')
+          qemu-img resize -f raw desktop-work.raw "$rounded_size"
           qemu-img convert -c -O qcow2 -o compression_type=zstd -m 8 -W desktop-work.raw disk.qcow2
           qemu-img check disk.qcow2
           qemu-img info disk.qcow2
+          size=$(qemu-img info --output=json disk.qcow2 | python3 -c \
+            'import json, sys; print(json.load(sys.stdin)["virtual-size"])')
+          if ((size % 2**30 != 0)); then
+            echo "VM disk size $size is not a whole number of GiB" >&2
+            exit 1
+          fi
+          # Incus's failing case: a small block-size rounding must leave room for the backup GPT.
+          qemu-img convert -O raw disk.qcow2 incus-test.raw
+          truncate -s +12288 incus-test.raw
+          sgdisk --move-second-header incus-test.raw
+          rm incus-test.raw
       # The qcow2 as it is, one OCI artifact (oras pull): a container layer would gzip it again.
       - name: Push
         working-directory: /work/out
