@@ -6,6 +6,7 @@ name: Images
 # copy of this file says.
 on:
   push:
+  pull_request:
   # checkov:skip=CKV_GHA_7: the input only names which published work image the VM disk is built from; only those who may push can start a run
   workflow_dispatch:
     inputs:
@@ -20,6 +21,7 @@ permissions:
 jobs:
   check:
     name: checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -77,7 +79,6 @@ jobs:
             printf "lab-admin:x:1000:\n" >/var/lib/extrausers/group
             sed -i -E "s/^(passwd|group):([[:space:]]+)files/\1:\2extrausers files/" /etc/nsswitch.conf
             echo "before: $(getent passwd 0); $(getent group 0)"
-            ls -ln /etc/passwd; ls -l /etc/passwd
             test "$(getent passwd 0 | cut -d: -f1)" = lab-admin
             curl -fsSLO https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6.orig.tar.gz
             curl -fsSLO https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6-6.debian.tar.xz
@@ -91,16 +92,41 @@ jobs:
             make
             install -m 644 libnss_extrausers.so.2 /usr/lib/libnss_extrausers.so.2
             echo "after: $(getent passwd 0); $(getent group 0)"
-            ls -ln /etc/passwd; ls -l /etc/passwd
             test "$(id -nu 0)" = root
             test "$(id -nu 1000)" = lab-admin
             test "$(getent group 0 | cut -d: -f1)" = root
             test "$(getent group 1000 | cut -d: -f1)" = lab-admin
           '
 
+  changes:
+    name: VM paths
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      vm: ${{ steps.vm.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: vm
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="$GITHUB_BASE_SHA"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "${{ github.event.before }}" != 0000000000000000000000000000000000000000 ]; then
+            base="${{ github.event.before }}"
+          else
+            base=$(git merge-base "origin/$GITHUB_DEFAULT_BRANCH" "$GITHUB_SHA")
+          fi
+          if git diff --name-only "$base" "$GITHUB_SHA" -- vm work .github/workflows/images.yml | grep -q .; then
+            echo changed=true >> "$GITHUB_OUTPUT"
+          else
+            echo changed=false >> "$GITHUB_OUTPUT"
+          fi
+
   work:
     name: work image
-    needs: check
+    needs: [check, changes]
     runs-on: desktop-images
     # Kyber, FFmpeg and the web client build from source: long without BuildKit's cache.
     timeout-minutes: 180
@@ -141,14 +167,29 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: Export the work rootfs for a branch VM build
+        if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
+        run: |
+          set -euo pipefail
+          rootfs="$RUNNER_TEMP/desktop-work-rootfs"
+          mkdir -p "$rootfs"
+          docker buildx build --file work/Dockerfile --output "type=local,dest=$rootfs" .
+          tar --numeric-owner --xattrs --xattrs-include='*' \
+            -czf "$RUNNER_TEMP/desktop-work-rootfs.tar.gz" -C "$rootfs" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
+        with:
+          name: desktop-work-rootfs
+          path: ${{ runner.temp }}/desktop-work-rootfs.tar.gz
+          compression-level: 0
 
   vm:
     name: VM disk
-    needs: work
-    # From a published work image only: the one main just pushed (by digest), or the tag a manual
-    # run names. Its runner is privileged (mkosi partitions and mounts), in a Kata VM on the desktop
-    # pool, below every session (the lab's gitops/apps/ci/runners.yaml).
-    if: github.ref == 'refs/heads/main' || inputs.work_tag != ''
+    needs: [work, changes]
+    # Main uses the work image just pushed; a manual run can name a published tag. Branch builds use
+    # the rootfs exported by this run's work job and never publish. The runner is privileged (mkosi
+    # partitions and mounts), in a Kata VM on the desktop pool (the lab's gitops/apps/ci/runners.yaml).
+    if: github.ref == 'refs/heads/main' || inputs.work_tag != '' || needs.changes.outputs.vm == 'true'
     runs-on: desktop-images-vm
     timeout-minutes: 120
     permissions:
@@ -163,6 +204,11 @@ jobs:
       VERSION: ${{ needs.work.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.ref != 'refs/heads/main' && inputs.work_tag == ''
+        with:
+          name: desktop-work-rootfs
+          path: /tmp/desktop-work-rootfs
       # The work image downloads while the tools install: neither needs the other.
       - name: Tools, workspace and the work image's files
         env:
@@ -178,12 +224,17 @@ jobs:
           mkfs.ext4 -q /dev/work
           mkdir -p /work && mount /dev/work /work
           mkdir -p /work/rootfs /work/ws /work/out /work/skeleton/efi
-          curl -fsSLo /tmp/crane.tgz \
-            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
-          echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c -
-          tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
-          echo "$TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          (crane export "$IMAGE" - | tar -x --numeric-owner -p -C /work/rootfs) &
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ -n "${{ inputs.work_tag }}" ]; then
+            curl -fsSLo /tmp/crane.tgz \
+              "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+            echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c -
+            tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
+            echo "$TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            (crane export "$IMAGE" - | tar -x --numeric-owner -p -C /work/rootfs) &
+          else
+            (tar --numeric-owner --xattrs --xattrs-include='*' \
+              -xzf /tmp/desktop-work-rootfs/desktop-work-rootfs.tar.gz -C /work/rootfs) &
+          fi
           export_pid=$!
           # mkosi's tools, from the runner's Ubuntu instead of a tools tree it would build each run.
           apt-get install -y -qq --no-install-recommends \
@@ -191,11 +242,13 @@ jobs:
             dosfstools mtools cpio zstd kmod qemu-utils gptfdisk python3-venv >/dev/null
           python3 -m venv /opt/mkosi
           /opt/mkosi/bin/pip install -q "git+https://github.com/systemd/mkosi@$MKOSI_COMMIT"
-          curl -fsSLo /tmp/oras.tgz \
-            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
-          echo "$ORAS_SHA256  /tmp/oras.tgz" | sha256sum -c -
-          tar -xzf /tmp/oras.tgz -C /usr/local/bin oras
-          echo "$TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ -n "${{ inputs.work_tag }}" ]; then
+            curl -fsSLo /tmp/oras.tgz \
+              "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+            echo "$ORAS_SHA256  /tmp/oras.tgz" | sha256sum -c -
+            tar -xzf /tmp/oras.tgz -C /usr/local/bin oras
+            echo "$TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          fi
           wait "$export_pid"
       # The skeleton tree, laid down before the packages, adds /efi (the EFI partition's mount
       # point, where bootctl installs), which the container image lacks.
@@ -213,6 +266,8 @@ jobs:
           rounded_size=$(qemu-img info --output=json desktop-work.raw | python3 -c \
             'import json, sys; size = json.load(sys.stdin)["virtual-size"]; print(-(-size // 2**30) * 2**30)')
           qemu-img resize -f raw desktop-work.raw "$rounded_size"
+          sgdisk --move-second-header desktop-work.raw
+          sgdisk --verify desktop-work.raw
           qemu-img convert -c -O qcow2 -o compression_type=zstd -m 8 -W desktop-work.raw disk.qcow2
           qemu-img check disk.qcow2
           qemu-img info disk.qcow2
@@ -226,9 +281,11 @@ jobs:
           qemu-img convert -O raw disk.qcow2 incus-test.raw
           truncate -s +12288 incus-test.raw
           sgdisk --move-second-header incus-test.raw
+          sgdisk --verify incus-test.raw
           rm incus-test.raw
       # The qcow2 as it is, one OCI artifact (oras pull): a container layer would gzip it again.
       - name: Push
+        if: github.ref == 'refs/heads/main'
         working-directory: /work/out
         run: |
           oras push "ghcr.io/blizter/desktop-work-vm:$VERSION" \
@@ -239,6 +296,7 @@ jobs:
       # ponytail: a release asset stops at 2 GiB (the disk is 1.4). Past that: split, or serve
       # the registry's blob through something that speaks plain HTTPS.
       - name: Release
+        if: github.ref == 'refs/heads/main'
         working-directory: /work/out
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
