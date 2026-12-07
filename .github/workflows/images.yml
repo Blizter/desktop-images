@@ -167,20 +167,16 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-      - name: Export the work rootfs for a branch VM build
+      - name: Export the work image for a branch VM build
         if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
         run: |
-          set -euo pipefail
-          rootfs="$RUNNER_TEMP/desktop-work-rootfs"
-          mkdir -p "$rootfs"
-          docker buildx build --file work/Dockerfile --output "type=local,dest=$rootfs" .
-          tar --numeric-owner --xattrs --xattrs-include='*' \
-            -czf "$RUNNER_TEMP/desktop-work-rootfs.tar.gz" -C "$rootfs" .
+          docker buildx build --file work/Dockerfile \
+            --output "type=docker,dest=$RUNNER_TEMP/desktop-work.docker.tar" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
         with:
-          name: desktop-work-rootfs
-          path: ${{ runner.temp }}/desktop-work-rootfs.tar.gz
+          name: desktop-work-docker
+          path: ${{ runner.temp }}/desktop-work.docker.tar
           compression-level: 0
 
   vm:
@@ -207,8 +203,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.ref != 'refs/heads/main' && inputs.work_tag == ''
         with:
-          name: desktop-work-rootfs
-          path: /tmp/desktop-work-rootfs
+          name: desktop-work-docker
+          path: /tmp/desktop-work-docker
       # The work image downloads while the tools install: neither needs the other.
       - name: Tools, workspace and the work image's files
         env:
@@ -224,16 +220,15 @@ jobs:
           mkfs.ext4 -q /dev/work
           mkdir -p /work && mount /dev/work /work
           mkdir -p /work/rootfs /work/ws /work/out /work/skeleton/efi
+          curl -fsSLo /tmp/crane.tgz \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c -
+          tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
           if [ "$GITHUB_REF" = refs/heads/main ] || [ -n "${{ inputs.work_tag }}" ]; then
-            curl -fsSLo /tmp/crane.tgz \
-              "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
-            echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c -
-            tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
             echo "$TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             (crane export "$IMAGE" - | tar -x --numeric-owner -p -C /work/rootfs) &
           else
-            (tar --numeric-owner --xattrs --xattrs-include='*' \
-              -xzf /tmp/desktop-work-rootfs/desktop-work-rootfs.tar.gz -C /work/rootfs) &
+            (crane export - - </tmp/desktop-work-docker/desktop-work.docker.tar | tar -x --numeric-owner -p -C /work/rootfs) &
           fi
           export_pid=$!
           # mkosi's tools, from the runner's Ubuntu instead of a tools tree it would build each run.
