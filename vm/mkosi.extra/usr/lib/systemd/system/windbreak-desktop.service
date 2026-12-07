@@ -6,8 +6,8 @@
 # powers off, and the operator sees it stopped.
 [Unit]
 Description=The session's desktop (windbreak)
-After=cloud-init.target windbreak-home.service network-online.target
-Wants=network-online.target
+After=cloud-init-network.service windbreak-home.service network-online.target
+Wants=cloud-init-network.service network-online.target
 Requires=windbreak-home.service
 # Without a session (a VM booted by hand) the VM stays at its console.
 ConditionPathExists=/etc/windbreak/session.env

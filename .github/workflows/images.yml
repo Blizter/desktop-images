@@ -45,6 +45,27 @@ jobs:
       - uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
         env:
           SKIP: betterleaks # staged-only hook stays local; the step above scans full history
+      - name: Verify VM unit files against Debian's cloud-init
+        env:
+          CLOUD_INIT_SHA256: 1b120a44110e7234c9cf9ccde78fb5d5ea1292c94ef0ca70d09a580f72980df3
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cloud-init-units"
+          mkdir -p "$work/package" "$work/units"
+          deb="$work/cloud-init.deb"
+          curl -fsSLo "$deb" \
+            'https://deb.debian.org/debian/pool/main/c/cloud-init/cloud-init_25.1.4-1+deb13u1_all.deb'
+          echo "$CLOUD_INIT_SHA256  $deb" | sha256sum -c -
+          (cd "$work" && ar -x "$deb" data.tar.xz)
+          tar -xJf "$work/data.tar.xz" -C "$work/package"
+          cp "$work"/package/usr/lib/systemd/system/cloud-* "$work/units/"
+          cp vm/mkosi.extra/usr/lib/systemd/system/windbreak-*.service "$work/units/"
+          # The hosted runner has the other commands; only these two image-specific ones are absent.
+          sudo install -m 755 /dev/null /usr/local/bin/start-desktop
+          sudo install -m 755 /dev/null /usr/local/sbin/windbreak-home
+          SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/system:/etc/systemd/system" \
+            systemd-analyze verify --man=no --recursive-errors=no \
+            "$work/units/windbreak-desktop.service" "$work/units/windbreak-home.service"
 
   work:
     name: work image
