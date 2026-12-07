@@ -1,0 +1,16 @@
+Description: Do not resolve uid 0 to the first extra user
+ p_search uses uid 0 as a wildcard for name and enumeration searches. A real
+ getpwuid(0) must fall through to the next NSS module, as getgrgid(0) already does.
+Origin: https://github.com/Blizter/desktop-images
+Bug: https://github.com/Blizter/desktop-images/pull/12
+--- a/passwd.c
++++ b/passwd.c
+@@ -186,6 +186,8 @@
+ 
+ enum nss_status _nss_extrausers_getpwuid_r(uid_t uid, struct passwd *result, char *buf, size_t buflen, int *errnop) {
+ 	*errnop = 0;
++	if (uid == 0)
++		return NSS_STATUS_NOTFOUND;
+ 	if (result)
+ 		return p_search(NULL, NULL, uid, result, errnop, buf, buflen);
+ 	else

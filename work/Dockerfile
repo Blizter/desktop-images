@@ -14,6 +14,24 @@ ARG KYBER_VERSION=0.29.0
 ARG KYSDK_COMMIT=ebca32a08f6488ea23750943ded52119efd584d6
 ARG KYBER_WEB_COMMIT=02b32fa0c748b6388bdb2e2704603c39f91a1283
 
+# libnss-extrausers 0.6 returns the first extra user for getpwuid(0): its name-search wildcard is
+# also used for a real uid 0 lookup. Build Debian's source with the two-line guard so root keeps
+# resolving to root when extrausers comes first in nsswitch.conf.
+FROM debian:trixie-slim AS nss-extrausers
+ADD --checksum=sha256:6a37c3cf6ff5dfd46b1b3127e1226404e43185fa73cd40e8144d5f7736eee9f0 \
+    https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6.orig.tar.gz /tmp/
+ADD --checksum=sha256:a37572ff5b1e056e8ff2e0dbdc1c114d32a30660dbf739a87c7fa64f045f76a3 \
+    https://deb.debian.org/debian/pool/main/libn/libnss-extrausers/libnss-extrausers_0.6-6.debian.tar.xz /tmp/
+COPY work/libnss-extrausers-uid0.patch /tmp/
+WORKDIR /tmp/libnss-extrausers-0.6
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential patch \
+    && tar -xf /tmp/libnss-extrausers_0.6.orig.tar.gz -C /tmp \
+    && tar -xf /tmp/libnss-extrausers_0.6-6.debian.tar.xz -C /tmp/libnss-extrausers-0.6 \
+    && while read -r patch; do patch -p1 < "debian/patches/$patch"; done < debian/patches/series \
+    && patch -p1 < /tmp/libnss-extrausers-uid0.patch \
+    && make \
+    && install -D -m 644 libnss_extrausers.so.2 /out/libnss_extrausers.so.2
+
 # Stages: sources (toolchain + Kyber's trees), then kymedia, kynput and web in parallel (none
 # reads another's output), then kyber, where kycontroller links kymedia's and kynput's.
 FROM debian:trixie-slim AS sources
@@ -235,6 +253,7 @@ RUN --mount=type=cache,id=apt-desktop,target=/var/cache/apt,sharing=locked \
     && dbus-uuidgen --ensure
 
 COPY --from=kyber /opt/kyber /opt/kyber
+COPY --from=nss-extrausers /out/libnss_extrausers.so.2 /usr/lib/libnss_extrausers.so.2
 ENV PATH=/opt/kyber/bin:$PATH \
     LD_LIBRARY_PATH=/opt/kyber/lib:/opt/kyber/lib/x86_64-linux-gnu:/opt/kyber/lib64
 
