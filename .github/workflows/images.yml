@@ -172,6 +172,11 @@ jobs:
         run: |
           docker buildx build --file work/Dockerfile \
             --output "type=docker,dest=$RUNNER_TEMP/desktop-work.docker.tar" .
+      - name: Test clean stop in the work container
+        if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
+        run: |
+          docker load --input "$RUNNER_TEMP/desktop-work.docker.tar"
+          work/test-container-stop.sh "ghcr.io/blizter/desktop-work:${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
         with:

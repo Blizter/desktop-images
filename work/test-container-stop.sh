@@ -1,0 +1,113 @@
+#!/bin/bash
+# Smoke-test the published entrypoint and clean stop with only container-runtime facilities.
+set -euo pipefail
+
+image=$1
+work=$(mktemp -d)
+name="desktop-stop-test-$$"
+server_pid=
+cleanup() {
+	docker rm -f "$name" >/dev/null 2>&1 || true
+	[ -z "$server_pid" ] || kill "$server_pid" >/dev/null 2>&1 || true
+	rm -rf "$work"
+}
+trap cleanup EXIT
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+	-pkeyopt ec_param_enc:named_curve -nodes -days 1 -subj /CN=desktop.test \
+	-addext 'subjectAltName=IP:127.0.0.1' \
+	-keyout "$work/tls.key" -out "$work/tls.crt" 2>/dev/null
+cat /etc/ssl/certs/ca-certificates.crt "$work/tls.crt" >"$work/ca-certificates.crt"
+
+python3 - "$work" <<'PY' &
+import json
+import ssl
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+work = Path(sys.argv[1])
+issuer = "https://127.0.0.1:9443"
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, body):
+        body = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/.well-known/openid-configuration":
+            self.reply(json.dumps({
+                "issuer": issuer,
+                "authorization_endpoint": issuer + "/authorize",
+                "token_endpoint": issuer + "/token",
+                "jwks_uri": issuer + "/keys",
+                "userinfo_endpoint": issuer + "/userinfo",
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+            }))
+        elif self.path == "/keys":
+            self.reply('{"keys":[]}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, fmt, *args):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 9443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(work / "tls.crt", work / "tls.key")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+PY
+server_pid=$!
+
+# Every external command used by stop_desktop must exist in the work image.
+docker run --rm --entrypoint /bin/bash "$image" -c \
+	'for command in awk dbus-send sleep timeout; do command -v "$command"; done'
+
+docker run -d --name "$name" --network host \
+	-e KYBER_OIDC_ISSUER=https://127.0.0.1:9443 \
+	-e KYBER_OIDC_CLIENT_ID=desktop \
+	-e KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject \
+	-e KYBER_TLS_CERT=/test/tls.crt -e KYBER_TLS_KEY=/test/tls.key \
+	-v "$work/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro" \
+	-v "$work/tls.crt:/test/tls.crt:ro" -v "$work/tls.key:/test/tls.key:ro" \
+	"$image" >/dev/null
+
+for _ in $(seq 90); do
+	if curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/ 2>/dev/null; then
+		break
+	fi
+	if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
+		docker logs "$name" >&2
+		exit 1
+	fi
+	sleep 1
+done
+curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
+
+# A process outside Plasma verifies that the container's whole cgroup is signalled.
+docker exec -d "$name" bash -c \
+	'trap '\''sleep 2; echo clean > /home/user/container-clean; exit 0'\'' TERM; while :; do sleep 1; done'
+
+start=$(date +%s)
+docker stop -t 25 "$name" >/dev/null
+elapsed=$(($(date +%s) - start))
+docker logs "$name"
+docker cp "$name:/home/user/container-clean" "$work/marker" >/dev/null
+grep -q clean "$work/marker"
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0 ]
+[ "$elapsed" -lt 30 ]
+
+app_line=$(docker logs "$name" | grep -n 'SIGTERM application' | head -1 | cut -d: -f1)
+bus_line=$(docker logs "$name" | grep -n 'SIGTERM session D-Bus' | head -1 | cut -d: -f1)
+[ -n "$app_line" ] && [ -n "$bus_line" ] && [ "$app_line" -lt "$bus_line" ]
+echo "container clean stop: ${elapsed}s"

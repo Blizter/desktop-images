@@ -75,10 +75,12 @@ signal_pids() {
 	done
 }
 
+# Poll for the named PIDs, within both this stage's allowance and the 50-second stop budget.
 wait_for_exit() {
 	local seconds=$1 pid alive
+	local deadline=$((SECONDS + seconds))
 	shift
-	for _ in $(seq "$seconds"); do
+	while [ "$SECONDS" -lt "$deadline" ] && [ "$SECONDS" -lt 50 ]; do
 		alive=0
 		for pid in "$@"; do
 			[ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || alive=1
@@ -92,42 +94,73 @@ wait_for_exit() {
 stop_desktop() {
 	[ "$stopping" -eq 0 ] || return 0
 	stopping=1
-	trap - TERM INT
+	trap '' TERM INT
+	SECONDS=0
 	echo "start-desktop: stopping the desktop" >&2
 
-	# Plasma asks its applications to save and close, without a confirmation dialog. Its own
-	# client and exit-notification waits can total 30 seconds. Applications must finish before
-	# their wallet, D-Bus session and X server disappear.
+	wallet_pid=
+	if [ -n "$bus_pid" ]; then
+		wallet_pid=$(timeout 1s dbus-send --session --print-reply=literal \
+			--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+			org.freedesktop.DBus.GetConnectionUnixProcessID string:org.kde.kwalletd6 2>/dev/null \
+			| awk '{print $2}') || wallet_pid=
+	fi
+
+	# Ask for a graphical logout first, but do not wait for its effect if the request failed.
 	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
-		# Plasma does not close every X11 application (Electron included). KWin's closeWindow
-		# sends a normal close to the ones it manages; Plasma then handles the session logout.
 		cat >"$scratch/close-windows.js" <<'EOF'
 workspace.windowList().forEach(function(w) {
 	if (w.closeable) w.closeWindow();
 });
 EOF
-		busctl --user --timeout=1s call org.kde.KWin /Scripting org.kde.kwin.Scripting \
-			loadScript ss "$scratch/close-windows.js" windbreak-close >/dev/null 2>&1 || true
-		busctl --user --timeout=1s call org.kde.KWin /Scripting org.kde.kwin.Scripting start \
+		timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.KWin /Scripting \
+			org.kde.kwin.Scripting.loadScript string:"$scratch/close-windows.js" string:windbreak-close \
 			>/dev/null 2>&1 || true
-		busctl --user --timeout=1s call org.kde.Shutdown /Shutdown org.kde.Shutdown logout \
-			>/dev/null 2>&1 || true
-		wait_for_exit 35 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 35 seconds" >&2
-	fi
-	signal_pids TERM "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" "$plasma_pid"
-	wait_for_exit 3 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" "$plasma_pid" || true
-
-	# KWallet is D-Bus activated, not a direct child. Find it while its bus is still there.
-	if [ -n "$bus_pid" ]; then
-		wallet_pid=$(busctl --user --timeout=1s call org.freedesktop.DBus /org/freedesktop/DBus \
-			org.freedesktop.DBus GetConnectionUnixProcessID s org.kde.kwalletd6 2>/dev/null \
-			| awk '{print $2}') || wallet_pid=
-		if [ -n "$wallet_pid" ]; then
-			signal_pids TERM "$wallet_pid"
-			wait_for_exit 2 "$wallet_pid" || true
+		timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.KWin /Scripting \
+			org.kde.kwin.Scripting.start >/dev/null 2>&1 || true
+		if timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.Shutdown /Shutdown \
+			org.kde.Shutdown.logout >/dev/null 2>&1; then
+			wait_for_exit 20 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 20 seconds" >&2
+		else
+			echo "start-desktop: Plasma logout request failed; stopping applications now" >&2
 		fi
 	fi
+
+	# The service's unified-v2 cgroup in a VM, or the container's own cgroup root. Unlike a
+	# UID-wide kill this cannot touch another session. Keep the infrastructure applications need
+	# while they save; everything else, including close-to-tray Electron clients, gets SIGTERM.
+	cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
+	cgroup_procs=/sys/fs/cgroup${cgroup}/cgroup.procs
+	application_pids=()
+	if [ -r "$cgroup_procs" ]; then
+		keep=" $$ $xorg_pid $pulseaudio_pid $kycontroller_pid $agent_pid $bus_pid $wallet_pid "
+		while read -r pid; do
+			case $keep in *" $pid "*) continue ;; esac
+			[ -r "/proc/$pid/comm" ] || continue
+			read -r comm <"/proc/$pid/comm"
+			[ "$comm" != kwalletd6 ] || continue
+			echo "start-desktop: SIGTERM application $pid ($comm)" >&2
+			application_pids+=("$pid")
+			kill -TERM "$pid" 2>/dev/null || true
+		done <"$cgroup_procs"
+	else
+		echo "start-desktop: cannot read $cgroup_procs" >&2
+	fi
+	wait_for_exit 15 "${application_pids[@]}" || echo "start-desktop: applications did not exit within 15 seconds" >&2
+
+	echo "start-desktop: stopping helpers" >&2
+	signal_pids TERM "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid"
+	wait_for_exit 6 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" || true
+
+	if [ -n "$wallet_pid" ]; then
+		echo "start-desktop: SIGTERM KWallet $wallet_pid" >&2
+		signal_pids TERM "$wallet_pid"
+		wait_for_exit 3 "$wallet_pid" || true
+	fi
+	echo "start-desktop: SIGTERM session D-Bus $bus_pid and Xorg $xorg_pid" >&2
 	signal_pids TERM "$bus_pid" "$xorg_pid"
+	wait_for_exit 2 "$bus_pid" "$xorg_pid" || true
+	echo "start-desktop: desktop stopped" >&2
 }
 
 on_exit() {

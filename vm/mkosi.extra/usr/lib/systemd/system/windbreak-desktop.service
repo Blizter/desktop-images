@@ -27,7 +27,7 @@ ExecStart=/usr/local/bin/start-desktop
 # Let start-desktop log applications out before systemd kills anything left in the cgroup. The
 # operator allows 90 seconds for the whole VM stop; this leaves time for the home unmount.
 KillMode=mixed
-TimeoutStopSec=45s
+TimeoutStopSec=60s
 ProtectSystem=strict
 ReadWritePaths=/home/user
 PrivateTmp=yes
