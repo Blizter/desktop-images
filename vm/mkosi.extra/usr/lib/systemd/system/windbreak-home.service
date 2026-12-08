@@ -8,6 +8,10 @@ Before=windbreak-desktop.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/windbreak-home
+# Before=windbreak-desktop.service reverses here: the desktop and its files stop first. A manual
+# mount has no ordering of its own against the desktop, so unmount it in this ordered service.
+ExecStop=/bin/sh -c 'if mountpoint -q /home/user; then umount /home/user; fi'
+TimeoutStopSec=15s
 
 [Install]
 WantedBy=multi-user.target
