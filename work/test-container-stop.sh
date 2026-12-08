@@ -18,6 +18,8 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
 	-pkeyopt ec_param_enc:named_curve -nodes -days 1 -subj /CN=desktop.test \
 	-addext 'subjectAltName=IP:127.0.0.1' \
 	-keyout "$work/tls.key" -out "$work/tls.crt" 2>/dev/null
+chmod 755 "$work"
+chmod 644 "$work/tls.key" "$work/tls.crt"
 cat /etc/ssl/certs/ca-certificates.crt "$work/tls.crt" >"$work/ca-certificates.crt"
 
 python3 - "$work" <<'PY' &
