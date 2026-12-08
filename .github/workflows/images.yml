@@ -276,6 +276,22 @@ jobs:
         run: |
           /opt/mkosi/bin/mkosi -C vm --base-tree=/work/rootfs --skeleton-tree=/work/skeleton \
             --workspace-directory=/work/ws --output-directory=/work/out --force build
+      - name: Check Element sandbox flags
+        run: |
+          set -euo pipefail
+          container_entry=/work/rootfs/usr/share/applications/element-desktop.desktop
+          grep '^Exec=' "$container_entry"
+          grep -q -- '^Exec=.*--no-sandbox --config /etc/element-desktop/config.json' "$container_entry"
+          read -r start sectors < <(sgdisk -i 2 /work/out/desktop-work.raw | awk -F'[: ]+' \
+            '/^First sector:/ { start = $3 } /^Partition size:/ { sectors = $3 } END { print start, sectors }')
+          dd if=/work/out/desktop-work.raw of=/work/vm-root.ext4 bs=512 \
+            skip="$start" count="$sectors" conv=sparse status=none
+          vm_entry=/work/vm-element.desktop
+          debugfs -R 'cat /usr/share/applications/element-desktop.desktop' /work/vm-root.ext4 >"$vm_entry"
+          grep '^Exec=' "$vm_entry"
+          grep -q -- '--no-sandbox' "$vm_entry" && exit 1
+          grep -q -- '^Exec=.* --config /etc/element-desktop/config.json' "$vm_entry"
+          rm /work/vm-root.ext4 "$vm_entry"
       # zstd on parallel writers: 11x faster than the default zlib, same size (measured 2026-11-26).
       - name: qcow2
         working-directory: /work/out
