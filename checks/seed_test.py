@@ -70,6 +70,24 @@ class UserDataTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 seed.parse_user_data("#cloud-config\n" + json.dumps(data))
 
+    def test_each_path_rejects_a_different_mode(self):
+        for path, mode in seed.ALLOWED_FILES.items():
+            wrong_mode = "0444" if mode == "0440" else "0440"
+            entry = cloud_file(path, b"x", wrong_mode)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                seed.parse_user_data("#cloud-config\n" + json.dumps({"write_files": [entry]}))
+
+    def test_entry_count_and_content_size_are_capped(self):
+        valid = cloud_file("/etc/windbreak/session.env", b"x")
+        cases = [
+            [],
+            [valid] * (len(seed.ALLOWED_FILES) + 1),
+            [cloud_file("/etc/windbreak/session.env", b"x" * (seed.MAX_CONTENT_SIZE + 1))],
+        ]
+        for entries in cases:
+            with self.subTest(count=len(entries)), self.assertRaises(ValueError):
+                seed.parse_user_data("#cloud-config\n" + json.dumps({"write_files": entries}))
+
 
 class NetworkTests(unittest.TestCase):
     def setUp(self):
@@ -96,6 +114,32 @@ ethernets:
         self.assertIn("Destination=0.0.0.0/0", network)
         self.assertIn("Gateway=10.30.0.1", network)
         self.assertIn("DNS=10.30.0.1", network)
+
+    def test_operator_exact_bytes_with_dns_separate_from_gateway(self):
+        operator_bytes = """version: 2
+ethernets:
+  lan:
+    match:
+      macaddress: 10:66:6a:84:09:78
+    addresses: [10.30.3.100/16]
+    routes:
+      - to: 0.0.0.0/0
+        via: 10.30.0.1
+    nameservers:
+      addresses: [10.20.100.14]
+"""
+        name, network = seed.parse_network(operator_bytes)[0]
+        self.assertEqual(name, "lan")
+        self.assertIn("Gateway=10.30.0.1", network)
+        self.assertIn("DNS=10.20.100.14", network)
+
+    def test_exactly_one_ethernet_is_required(self):
+        empty = "version: 2\nethernets: {}\n"
+        nic_body = self.network.split("  lan:\n", 1)[1]
+        two_nics = self.network + "  second:\n" + nic_body.replace("6A:01", "6A:11")
+        for network in (empty, two_nics):
+            with self.subTest(network=network), self.assertRaises(ValueError):
+                seed.parse_network(network)
 
     def test_unsupported_network_config_is_rejected(self):
         for old, new in (

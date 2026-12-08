@@ -57,8 +57,17 @@ let
           - to: 0.0.0.0/0
             via: 192.168.1.2
         nameservers:
-          addresses: [192.168.1.2]
+          addresses: [192.168.1.3]
     EOF
+    genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
+  '';
+
+  invalidSeed = pkgs.runCommand "windbreak-spike-invalid-seed" {
+    nativeBuildInputs = [ pkgs.cdrkit ];
+  } ''
+    mkdir -p $out/iso
+    cp ${seed}/iso/meta-data ${seed}/iso/network-config $out/iso/
+    printf '#cloud-config\nwrite_files: []\n' >$out/iso/user-data
     genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
   '';
 
@@ -84,6 +93,10 @@ pkgs.testers.nixosTest {
     noDisc = {
       imports = [ spikeNode ];
     };
+    invalidDisc = {
+      imports = [ spikeNode ];
+      virtualisation.qemu.options = [ "-cdrom ${invalidSeed}/seed.iso" ];
+    };
   };
 
   testScript = ''
@@ -92,6 +105,13 @@ pkgs.testers.nixosTest {
     noDisc.wait_for_unit("multi-user.target")
     noDisc.succeed("test $(id -u user) = 1000")
     noDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
+
+    # A malformed disc fails visibly without starting the desktop or stopping the VM.
+    invalidDisc.wait_for_unit("multi-user.target")
+    invalidDisc.succeed("systemctl is-failed windbreak-seed.service")
+    invalidDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
+    invalidDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q '1..6 entries'")
+    invalidDisc.succeed("systemctl is-active multi-user.target")
 
     spike.wait_for_unit("windbreak-seed.service")
     spike.wait_for_unit("windbreak-identity.service")
@@ -111,7 +131,7 @@ pkgs.testers.nixosTest {
     # MAC-matched static address, default route, and nameserver.
     spike.succeed("ip -4 addr show | grep -q '192.168.1.10/24'")
     spike.succeed("ip route | grep -q '^default via 192.168.1.2'")
-    spike.succeed("resolvectl status | grep -q '192.168.1.2'")
+    spike.succeed("resolvectl status | grep -q '192.168.1.3'")
 
     # A blank whole disk is formatted once and mounted with the contract flags.
     spike.succeed("test $(blkid -o value -s LABEL /dev/vdb) = windbreak-home")

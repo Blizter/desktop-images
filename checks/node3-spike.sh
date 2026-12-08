@@ -25,7 +25,7 @@ exists() { incus query "$R:/1.0/instances/$VM?project=$P" >/dev/null 2>&1; }
 case "${1:-}" in
 create)
   exists && die "$VM already exists on $R; run 'delete' first"
-  incus query "$R:/1.0/images/aliases/$ALIAS?project=$P" >/dev/null 2>&1 || die "image alias $ALIAS not found in project $P"
+  incus image alias show "$R:$ALIAS" --project "$P" >/dev/null 2>&1 || die "image alias $ALIAS not found in project $P"
   W=$(mktemp -d) || die "no temp dir"
   trap 'rm -rf "$W"' EXIT
   umask 077
@@ -56,7 +56,6 @@ print("#cloud-config\n" + json.dumps({"write_files": files}))
 
   incus init "$R:$ALIAS" "$R:$VM" --vm --project "$P" -p session -d root,size="$ROOTSIZE" \
     -c limits.cpu=6 -c limits.memory=16GiB -c security.secureboot=false \
-    -c user.windbreak.owner=spike -c user.windbreak.session="$VM" -c user.windbreak.user=spike-nixos \
     -c cloud-init.user-data="$(cat "$W/user-data")" \
     -c cloud-init.network-config="$(cat "$W/network-config")" || die "incus init failed"
   incus config device override "$R:$VM" eth0 ipv4.address="$IP" hwaddr="$MAC" --project "$P" || die "could not set the NIC"

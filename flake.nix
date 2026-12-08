@@ -69,6 +69,9 @@
           } ''
             python ${./checks/seed_test.py} ${./pkgs/windbreak-session/windbreak-seed}
             python ${./checks/identity_test.py} ${./pkgs/windbreak-session/windbreak-identity}
+            ! grep -q 'user\.windbreak\.' ${./checks/node3-spike.sh}
+            grep -q 'incus image alias show' ${./checks/node3-spike.sh}
+            grep -q 'incus image delete node3:spike/desktop-nixos-vm' ${./README.md}
             touch $out
           '';
         }

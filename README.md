@@ -62,7 +62,9 @@ booted yet.** The flake pins `nixos-26.11` and exports:
 `windbreak-seed` mounts the NoCloud disc read-only by label `cidata`, accepts JSON and the YAML
 form emitted by windbreak's `yaml.Marshal`, rejects unknown keys, and applies only `write_files`
 with base64 content, owner `root:user`, and modes. It writes networkd configuration for v2
-`ethernets` with `match.macaddress`, one static IPv4 address/prefix, one `0.0.0.0/0` route, and DNS.
+`ethernets` with `match.macaddress`, one static IPv4 address/prefix, one `0.0.0.0/0` route, and DNS
+(which may differ from the gateway). Each allow-listed path has one pinned mode, and the reader
+accepts at most six entries of at most 64 KiB each.
 If a real Incus boot shows that this disc contract differs, the design's fallback is a cloud-init
 module, not an operator change. `windbreak-identity` validates the seeded passwd/group lines and
 runs `systemd-sysusers` for uid/gid 1000, defaulting to `user` without a disc. The home script only
@@ -82,8 +84,12 @@ a store path can be reachable without being on `PATH`.
 
 ### Checklist B: build and boot after `nix-builder` exists
 
-Start the builder on node2 only for this work. Run these commands in its checkout of this branch;
-the persistent ext4 root is expected to be labelled `nixos` and sized at 300 GiB by infrastructure.
+Start the builder on node2 only for this work. Run these commands in its checkout of this branch.
+Infrastructure supplies a 40 GiB ext4 root labelled `nixos` and a separate 260 GiB ext4 store volume
+labelled `nix`. The bootstrap copies and verifies the running closure on the latter. The flake mounts
+`/nix` with `neededForBoot=true`, so stage 1 mounts that populated volume before switching root to
+the init path and `/run/current-system`, both of which live in its store. Nix substitutes only from
+`cache.nixos.org` with its pinned public key; SSH and all inbound firewall ports stay closed.
 
 ```sh
 incus start node2:nix-builder
@@ -124,6 +130,10 @@ home persistence across reboot, no-disc behaviour, and power-off within 90 secon
 placeholder dies. Record cold/warm build times, compressed and installed sizes, and create-to-agent
 boot time. Measure the Debian image's boot time the same day for comparison.
 
+First Linux run: check whether the contract-test node boots through BIOS. If it does, the image
+module's `/boot` mount by label `ESP` may fail there; fix the test's boot setup and record the result
+without weakening the Incus image's UEFI boot contract.
+
 Copy `$OUT` from the builder to the operator machine with `incus file pull` (substitute its value):
 
 ```sh
@@ -134,7 +144,10 @@ incus image import desktop-spike-vm-metadata.tar.xz desktop-spike-vm.qcow2 node3
 ```
 
 Then use `checks/node3-spike.sh`, the W0 adaptation of `docs/spike/spike.sh`; it has no `runcmd`
-and uses the operator's MAC match. It touches only `spike-nixos-1`, `spike-nixos-home`, and the throwaway image alias:
+and uses the operator's MAC match. It touches only `spike-nixos-1`, `spike-nixos-home`, and the throwaway image alias.
+The VM deliberately has no `user.windbreak.*` keys. The operator's `UnmanagedInstance` warning event
+is expected. Never add those keys back: `user.windbreak.owner` makes the five-minute sweep treat
+the VM as operator-managed and delete it as an orphan.
 
 ```sh
 sh checks/node3-spike.sh create
@@ -147,7 +160,7 @@ sh checks/node3-spike.sh create
 sh checks/node3-spike.sh log
 # Final cleanup:
 sh checks/node3-spike.sh purge
-incus image delete spike/desktop-nixos-vm --project desktops node3:
+incus image delete node3:spike/desktop-nixos-vm --project desktops
 incus stop node2:nix-builder
 ```
 

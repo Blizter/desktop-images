@@ -2,6 +2,10 @@
 
 let
   cfg = config.windbreak.session;
+  seedReadWritePaths = [
+    "/run/windbreak"
+    "/run/systemd/network"
+  ];
   python = pkgs.python3.withPackages (pythonPackages: [ pythonPackages.pyyaml ]);
   package = pkgs.runCommand "windbreak-session-w0" { } ''
     mkdir -p $out/bin
@@ -79,6 +83,9 @@ in
         ExecStart = "${package}/bin/windbreak-seed";
         Environment = "PATH=${lib.makeBinPath [ pkgs.util-linux ]}";
         ProtectSystem = "strict";
+        ReadWritePaths = seedReadWritePaths;
+        StandardOutput = "journal+console";
+        StandardError = "journal+console";
         PrivateTmp = true;
         NoNewPrivileges = true;
       };
@@ -129,7 +136,10 @@ in
         "network-online.target"
       ];
       wants = [ "network-online.target" ];
-      requires = [ "windbreak-home.service" ];
+      requires = [
+        "windbreak-seed.service"
+        "windbreak-home.service"
+      ];
       unitConfig = {
         ConditionPathExists = "/etc/windbreak/session.env";
         SuccessAction = "poweroff";
@@ -153,6 +163,18 @@ in
     };
 
     assertions = [
+      {
+        assertion = config.systemd.services.windbreak-seed.serviceConfig.ReadWritePaths == seedReadWritePaths;
+        message = "The seed may write only its runtime settings and network directories.";
+      }
+      {
+        assertion = config.systemd.services.windbreak-seed.serviceConfig.StandardError == "journal+console";
+        message = "Seed failures must reach the serial console.";
+      }
+      {
+        assertion = lib.elem "windbreak-seed.service" config.systemd.services.windbreak-desktop.requires;
+        message = "A failed seed must keep the desktop stopped without stopping the VM.";
+      }
       {
         assertion = config.systemd.services.windbreak-desktop.serviceConfig.ProtectSystem == "strict";
         message = "The desktop must have a read-only system.";

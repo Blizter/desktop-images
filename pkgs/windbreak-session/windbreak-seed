@@ -16,13 +16,14 @@ SEED_DEVICE = "/dev/disk/by-label/cidata"
 SEED_MOUNT = Path("/run/windbreak/seed")
 NETWORK_DIRECTORY = Path("/run/systemd/network")
 ALLOWED_FILES = {
-    "/etc/windbreak/session.env",
-    "/run/windbreak/identity/passwd",
-    "/run/windbreak/identity/group",
-    "/run/windbreak/keyring/key",
-    "/run/kyber-tls/tls.crt",
-    "/run/kyber-tls/tls.key",
+    "/etc/windbreak/session.env": "0440",
+    "/run/windbreak/identity/passwd": "0444",
+    "/run/windbreak/identity/group": "0444",
+    "/run/windbreak/keyring/key": "0440",
+    "/run/kyber-tls/tls.crt": "0440",
+    "/run/kyber-tls/tls.key": "0440",
 }
+MAX_CONTENT_SIZE = 64 * 1024
 FILE_KEYS = {"path", "encoding", "content", "owner", "permissions"}
 
 
@@ -47,6 +48,8 @@ def parse_user_data(text):
     data = document(text, "user-data")
     if set(data) != {"write_files"} or not isinstance(data["write_files"], list):
         fail("user-data must contain only a write_files list")
+    if not 1 <= len(data["write_files"]) <= len(ALLOWED_FILES):
+        fail(f"write_files must contain 1..{len(ALLOWED_FILES)} entries")
     parsed = []
     paths = set()
     for index, entry in enumerate(data["write_files"]):
@@ -58,16 +61,18 @@ def parse_user_data(text):
         paths.add(path)
         if entry["encoding"] != "b64" or entry["owner"] != "root:user":
             fail(f"write_files[{index}] must use b64 and root:user")
-        if not isinstance(entry["permissions"], str) or not re.fullmatch(
-            r"0[0-7]{3}", entry["permissions"]
-        ):
-            fail(f"write_files[{index}] has invalid permissions")
+        if entry["permissions"] != ALLOWED_FILES[path]:
+            fail(f"write_files[{index}] must use mode {ALLOWED_FILES[path]} for {path}")
         if not isinstance(entry["content"], str):
             fail(f"write_files[{index}] content must be base64 text")
+        if len(entry["content"]) > 4 * ((MAX_CONTENT_SIZE + 2) // 3):
+            fail(f"write_files[{index}] exceeds the {MAX_CONTENT_SIZE}-byte content limit")
         try:
             content = base64.b64decode(entry["content"], validate=True)
         except (binascii.Error, ValueError) as error:
             fail(f"write_files[{index}] has invalid base64: {error}")
+        if len(content) > MAX_CONTENT_SIZE:
+            fail(f"write_files[{index}] exceeds the {MAX_CONTENT_SIZE}-byte content limit")
         parsed.append(
             {"path": path, "content": content, "mode": int(entry["permissions"], 8)}
         )
@@ -92,6 +97,8 @@ def parse_network(text):
         fail("network-config must contain only version and ethernets")
     if data["version"] != 2 or not isinstance(data["ethernets"], dict):
         fail("network-config must be version 2 with ethernets")
+    if len(data["ethernets"]) != 1:
+        fail("network-config must contain exactly one ethernet entry")
 
     rendered = []
     seen_macs = set()
@@ -165,8 +172,6 @@ def parse_network(text):
             ]
         )
         rendered.append((name, "\n".join(lines)))
-    if not rendered:
-        fail("network-config has no ethernets")
     return rendered
 
 
