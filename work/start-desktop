@@ -99,6 +99,17 @@ stop_desktop() {
 	# client and exit-notification waits can total 30 seconds. Applications must finish before
 	# their wallet, D-Bus session and X server disappear.
 	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
+		# Plasma does not close every X11 application (Electron included). KWin's closeWindow
+		# sends a normal close to the ones it manages; Plasma then handles the session logout.
+		cat >"$scratch/close-windows.js" <<'EOF'
+workspace.windowList().forEach(function(w) {
+	if (w.closeable) w.closeWindow();
+});
+EOF
+		busctl --user --timeout=1s call org.kde.KWin /Scripting org.kde.kwin.Scripting \
+			loadScript ss "$scratch/close-windows.js" windbreak-close >/dev/null 2>&1 || true
+		busctl --user --timeout=1s call org.kde.KWin /Scripting org.kde.kwin.Scripting start \
+			>/dev/null 2>&1 || true
 		busctl --user --timeout=1s call org.kde.Shutdown /Shutdown org.kde.Shutdown logout \
 			>/dev/null 2>&1 || true
 		wait_for_exit 35 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 35 seconds" >&2
