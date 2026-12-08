@@ -102,8 +102,18 @@ done
 curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 
 # A process outside Plasma verifies that the container's whole cgroup is signalled.
-"$runtime" exec -d "$name" bash -c \
-	'echo $$ > /home/user/container-app.pid; trap '\''sleep 2; echo clean > /home/user/container-clean; exit 0'\'' TERM; while :; do sleep 1; done'
+"$runtime" exec -d "$name" python3 -c \
+	'import os, signal, time
+def stop(_, __):
+    time.sleep(2)
+    with open("/home/user/container-clean", "w") as stream:
+        stream.write("clean\n")
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+with open("/home/user/container-app.pid", "w") as stream:
+    stream.write(str(os.getpid()))
+while True:
+    time.sleep(1)'
 app_pid=$("$runtime" exec "$name" cat /home/user/container-app.pid)
 "$runtime" exec "$name" kill -0 "$app_pid"
 
@@ -116,7 +126,7 @@ grep -q clean "$work/marker"
 [ "$("$runtime" inspect -f '{{.State.ExitCode}}' "$name")" = 0 ]
 [ "$elapsed" -lt 30 ]
 
-"$runtime" logs "$name" | grep "SIGTERM application $app_pid (bash)"
+"$runtime" logs "$name" | grep "SIGTERM application $app_pid (python3)"
 app_line=$("$runtime" logs "$name" | grep -n 'SIGTERM application' | head -1 | cut -d: -f1)
 bus_line=$("$runtime" logs "$name" | grep -n 'SIGTERM session D-Bus' | head -1 | cut -d: -f1)
 [ -n "$app_line" ] && [ -n "$bus_line" ] && [ "$app_line" -lt "$bus_line" ]
