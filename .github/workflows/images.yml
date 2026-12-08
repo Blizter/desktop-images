@@ -172,13 +172,6 @@ jobs:
         run: |
           docker buildx build --file work/Dockerfile \
             --output "type=docker,dest=$RUNNER_TEMP/desktop-work.docker.tar" .
-      - name: Test clean stop in the work container
-        if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends podman >/dev/null
-          sudo podman load --input "$RUNNER_TEMP/desktop-work.docker.tar"
-          sudo env CONTAINER_RUNTIME=podman work/test-container-stop.sh "ghcr.io/blizter/desktop-work:${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
         with:
@@ -249,7 +242,7 @@ jobs:
           fi
           apt-get install -y -qq --no-install-recommends \
             debian-archive-keyring systemd-repart systemd-ukify systemd-boot systemd-boot-efi \
-            dosfstools mtools cpio zstd kmod qemu-utils "$sgdisk_package" python3-venv >/dev/null
+            dosfstools mtools cpio zstd kmod podman qemu-utils "$sgdisk_package" python3-venv >/dev/null
           python3 -m venv /opt/mkosi
           /opt/mkosi/bin/pip install -q "git+https://github.com/systemd/mkosi@$MKOSI_COMMIT"
           if [ "$GITHUB_REF" = refs/heads/main ] || [ -n "${{ inputs.work_tag }}" ]; then
@@ -260,6 +253,18 @@ jobs:
             echo "$TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           fi
           wait "$export_pid"
+      - name: Test clean stop in the work container
+        if: github.ref != 'refs/heads/main' && inputs.work_tag == ''
+        run: |
+          cat >/tmp/containers.conf <<'EOF'
+          [storage]
+          driver = "vfs"
+          graphroot = "/work/containers/storage"
+          runroot = "/work/containers/run"
+          EOF
+          export CONTAINERS_STORAGE_CONF=/tmp/containers.conf
+          podman load --input /tmp/desktop-work-docker/desktop-work.docker.tar
+          CONTAINER_RUNTIME=podman work/test-container-stop.sh "ghcr.io/blizter/desktop-work:$VERSION"
       # The skeleton tree, laid down before the packages, adds /efi (the EFI partition's mount
       # point, where bootctl installs), which the container image lacks.
       - name: Build
