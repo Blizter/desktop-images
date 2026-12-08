@@ -14,13 +14,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-	-pkeyopt ec_param_enc:named_curve -nodes -days 1 -subj /CN=desktop.test \
-	-addext 'subjectAltName=IP:127.0.0.1' \
-	-keyout "$work/tls.key" -out "$work/tls.crt" 2>/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+	-subj /CN=desktop-stop-test-ca -keyout "$work/ca.key" -out "$work/ca.crt" 2>/dev/null
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+	-pkeyopt ec_param_enc:named_curve -nodes -subj /CN=desktop.test \
+	-keyout "$work/tls.key" -out "$work/tls.csr" 2>/dev/null
+openssl x509 -req -in "$work/tls.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial \
+	-days 1 -out "$work/tls.crt" -extfile <(printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n') 2>/dev/null
 chmod 755 "$work"
 chmod 644 "$work/tls.key" "$work/tls.crt"
-cat /etc/ssl/certs/ca-certificates.crt "$work/tls.crt" >"$work/ca-certificates.crt"
+cat /etc/ssl/certs/ca-certificates.crt "$work/ca.crt" >"$work/ca-certificates.crt"
 
 python3 - "$work" <<'PY' &
 import json
