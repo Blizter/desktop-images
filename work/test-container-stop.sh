@@ -3,11 +3,12 @@
 set -euo pipefail
 
 image=$1
+runtime=${CONTAINER_RUNTIME:-docker}
 work=$(mktemp -d)
 name="desktop-stop-test-$$"
 server_pid=
 cleanup() {
-	docker rm -f "$name" >/dev/null 2>&1 || true
+	"$runtime" rm -f "$name" >/dev/null 2>&1 || true
 	[ -z "$server_pid" ] || kill "$server_pid" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
@@ -70,10 +71,11 @@ PY
 server_pid=$!
 
 # Every external command used by stop_desktop must exist in the work image.
-docker run --rm --entrypoint /bin/bash "$image" -c \
+# shellcheck disable=SC2016 # the loop runs inside the container
+"$runtime" run --rm --entrypoint /bin/bash "$image" -c \
 	'for command in awk dbus-send sleep timeout; do command -v "$command"; done'
 
-docker run -d --name "$name" --network host \
+"$runtime" run -d --name "$name" --network host \
 	-e KYBER_OIDC_ISSUER=https://127.0.0.1:9443 \
 	-e KYBER_OIDC_CLIENT_ID=desktop \
 	-e KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject \
@@ -86,8 +88,8 @@ for _ in $(seq 90); do
 	if curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/ 2>/dev/null; then
 		break
 	fi
-	if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
-		docker logs "$name" >&2
+	if [ "$("$runtime" inspect -f '{{.State.Running}}' "$name")" != true ]; then
+		"$runtime" logs "$name" >&2
 		exit 1
 	fi
 	sleep 1
@@ -95,19 +97,19 @@ done
 curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 
 # A process outside Plasma verifies that the container's whole cgroup is signalled.
-docker exec -d "$name" bash -c \
+"$runtime" exec -d "$name" bash -c \
 	'trap '\''sleep 2; echo clean > /home/user/container-clean; exit 0'\'' TERM; while :; do sleep 1; done'
 
 start=$(date +%s)
-docker stop -t 25 "$name" >/dev/null
+"$runtime" stop -t 25 "$name" >/dev/null
 elapsed=$(($(date +%s) - start))
-docker logs "$name"
-docker cp "$name:/home/user/container-clean" "$work/marker" >/dev/null
+"$runtime" logs "$name"
+"$runtime" cp "$name:/home/user/container-clean" "$work/marker" >/dev/null
 grep -q clean "$work/marker"
-[ "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0 ]
+[ "$("$runtime" inspect -f '{{.State.ExitCode}}' "$name")" = 0 ]
 [ "$elapsed" -lt 30 ]
 
-app_line=$(docker logs "$name" | grep -n 'SIGTERM application' | head -1 | cut -d: -f1)
-bus_line=$(docker logs "$name" | grep -n 'SIGTERM session D-Bus' | head -1 | cut -d: -f1)
+app_line=$("$runtime" logs "$name" | grep -n 'SIGTERM application' | head -1 | cut -d: -f1)
+bus_line=$("$runtime" logs "$name" | grep -n 'SIGTERM session D-Bus' | head -1 | cut -d: -f1)
 [ -n "$app_line" ] && [ -n "$bus_line" ] && [ "$app_line" -lt "$bus_line" ]
 echo "container clean stop: ${elapsed}s"
