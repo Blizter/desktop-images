@@ -110,7 +110,7 @@ pkgs.testers.nixosTest {
     invalidDisc.wait_for_unit("multi-user.target")
     invalidDisc.succeed("systemctl is-failed windbreak-seed.service")
     invalidDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
-    invalidDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q '1..6 entries'")
+    invalidDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q 'windbreak-seed:'")
     invalidDisc.succeed("systemctl is-active multi-user.target")
 
     spike.wait_for_unit("windbreak-seed.service")

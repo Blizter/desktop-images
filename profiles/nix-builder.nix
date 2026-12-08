@@ -1,27 +1,23 @@
 { config, lib, modulesPath, pkgs, ... }:
 
+let
+  # Reuse the locked nixpkgs default; do not duplicate the cache's public key.
+  defaultTrustedPublicKeys = (lib.nixosSystem {
+    system = pkgs.stdenv.hostPlatform.system;
+    modules = [ ];
+  }).config.nix.settings.trusted-public-keys;
+in
 {
-  imports = [
-    "${modulesPath}/profiles/minimal.nix"
-    "${modulesPath}/profiles/qemu-guest.nix"
-  ];
+  imports = [ "${modulesPath}/virtualisation/incus-virtual-machine.nix" ];
 
   # Infrastructure supplies a 40 GiB root and a separate 260 GiB cache volume.
   # The bootstrap copies and verifies the running closure on the latter before
   # the first rebuild. Stage 1 must mount it before using the store's init path.
-  fileSystems."/" = {
-    device = "/dev/disk/by-label/nixos";
-    fsType = "ext4";
-    autoResize = true;
-  };
   fileSystems."/nix" = {
     device = "/dev/disk/by-label/nix";
     fsType = "ext4";
     neededForBoot = true;
   };
-  boot.growPartition = true;
-  boot.loader.systemd-boot.enable = true;
-  boot.kernelParams = [ "console=ttyS0" ];
 
   networking.hostName = "nix-builder";
   networking.useNetworkd = true;
@@ -42,9 +38,7 @@
     ];
     sandbox = true;
     substituters = lib.mkForce [ "https://cache.nixos.org" ];
-    trusted-public-keys = lib.mkForce [
-      "cache.nixos.org-1:6NCHdD59X431p7kJh4Q09zR7cJSH6ZCj9Q3oKOF5lPM8vJ0k8z9dJ2J1jM="
-    ];
+    trusted-public-keys = lib.mkForce defaultTrustedPublicKeys;
     require-sigs = true;
     trusted-users = lib.mkForce [ "root" ];
     system-features = lib.mkForce [
@@ -72,6 +66,18 @@
   assertions = [
     {
       assertion =
+        config.fileSystems."/".device == "/dev/disk/by-label/nixos"
+        && config.fileSystems."/".fsType == "ext4"
+        && config.fileSystems."/boot".device == "/dev/disk/by-label/ESP"
+        && config.fileSystems."/boot".fsType == "vfat";
+      message = "The builder must use the stock Incus root and ESP mounts.";
+    }
+    {
+      assertion = config.boot.loader.systemd-boot.enable;
+      message = "The builder must boot through systemd-boot.";
+    }
+    {
+      assertion =
         config.fileSystems."/nix".device == "/dev/disk/by-label/nix"
         && config.fileSystems."/nix".fsType == "ext4"
         && config.fileSystems."/nix".neededForBoot;
@@ -90,9 +96,7 @@
       message = "The builder may substitute only from cache.nixos.org.";
     }
     {
-      assertion = config.nix.settings.trusted-public-keys == [
-        "cache.nixos.org-1:6NCHdD59X431p7kJh4Q09zR7cJSH6ZCj9Q3oKOF5lPM8vJ0k8z9dJ2J1jM="
-      ];
+      assertion = config.nix.settings.trusted-public-keys == defaultTrustedPublicKeys;
       message = "The builder trusts only the cache.nixos.org public key.";
     }
     {
