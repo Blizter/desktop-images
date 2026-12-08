@@ -121,8 +121,10 @@ start=$(date +%s)
 "$runtime" stop -t 30 "$name" >/dev/null
 elapsed=$(($(date +%s) - start))
 "$runtime" logs "$name"
-"$runtime" cp "$name:/home/user/container-clean" "$work/marker" >/dev/null
-grep -q clean "$work/marker"
+"$runtime" cp "$name:/home/user/container-clean" "$work/container-clean" >/dev/null
+ls -l "$work/container-clean"
+cat "$work/container-clean"
+grep -q clean "$work/container-clean"
 exit_code=$("$runtime" inspect -f '{{.State.ExitCode}}' "$name")
 echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$exit_code" = 0 ]
