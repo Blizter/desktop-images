@@ -131,11 +131,13 @@ echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$elapsed" -lt 30 ]
 
 grep 'SIGTERM application .* (python3)' "$work/container.log"
-awk '
-	/SIGTERM application/ && !app { app = NR }
-	/SIGTERM session D-Bus/ && !bus { bus = NR }
-	END {
-		print "stop log order: application=" app ", session D-Bus=" bus
-		if (!app || !bus || app >= bus) exit 1
-	}' "$work/container.log"
+python3 - "$work/container.log" <<'PY'
+import sys
+
+lines = open(sys.argv[1]).readlines()
+app = next((i for i, line in enumerate(lines, 1) if "SIGTERM application" in line), None)
+bus = next((i for i, line in enumerate(lines, 1) if "SIGTERM session D-Bus" in line), None)
+print(f"stop log order: application={app}, session D-Bus={bus}")
+assert app is not None and bus is not None and app < bus
+PY
 echo "container clean stop: ${elapsed}s"
