@@ -107,17 +107,8 @@ stop_desktop() {
 	fi
 
 	# Ask for a graphical logout first, but do not wait for its effect if the request failed.
+	# Applications that remain after it get a clean SIGTERM below, before their infrastructure.
 	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
-		cat >"$scratch/close-windows.js" <<'EOF'
-workspace.windowList().forEach(function(w) {
-	if (w.closeable) w.closeWindow();
-});
-EOF
-		timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.KWin /Scripting \
-			org.kde.kwin.Scripting.loadScript string:"$scratch/close-windows.js" string:windbreak-close \
-			>/dev/null 2>&1 || true
-		timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.KWin /Scripting \
-			org.kde.kwin.Scripting.start >/dev/null 2>&1 || true
 		if timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.Shutdown /Shutdown \
 			org.kde.Shutdown.logout >/dev/null 2>&1; then
 			wait_for_exit 20 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 20 seconds" >&2
