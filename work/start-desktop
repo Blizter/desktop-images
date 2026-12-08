@@ -75,12 +75,12 @@ signal_pids() {
 	done
 }
 
-# Poll for the named PIDs, within both this stage's allowance and the 50-second stop budget.
+# Poll for the named PIDs, within both this stage's allowance and the 25-second stop budget.
 wait_for_exit() {
 	local seconds=$1 pid alive
 	local deadline=$((SECONDS + seconds))
 	shift
-	while [ "$SECONDS" -lt "$deadline" ] && [ "$SECONDS" -lt 50 ]; do
+	while [ "$SECONDS" -lt "$deadline" ] && [ "$SECONDS" -lt 25 ]; do
 		alive=0
 		for pid in "$@"; do
 			[ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || alive=1
@@ -111,7 +111,7 @@ stop_desktop() {
 	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
 		if timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.Shutdown /Shutdown \
 			org.kde.Shutdown.logout >/dev/null 2>&1; then
-			wait_for_exit 20 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 20 seconds" >&2
+			wait_for_exit 5 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 5 seconds" >&2
 		else
 			echo "start-desktop: Plasma logout request failed; stopping applications now" >&2
 		fi
@@ -124,7 +124,7 @@ stop_desktop() {
 	cgroup_procs=/sys/fs/cgroup${cgroup}/cgroup.procs
 	application_pids=()
 	if [ -r "$cgroup_procs" ]; then
-		keep=" $$ $xorg_pid $pulseaudio_pid $kycontroller_pid $agent_pid $bus_pid $wallet_pid "
+		keep=" $$ $PPID $xorg_pid $pulseaudio_pid $kycontroller_pid $agent_pid $bus_pid $wallet_pid "
 		while read -r pid; do
 			case $keep in *" $pid "*) continue ;; esac
 			[ -r "/proc/$pid/comm" ] || continue
@@ -137,16 +137,16 @@ stop_desktop() {
 	else
 		echo "start-desktop: cannot read $cgroup_procs" >&2
 	fi
-	wait_for_exit 15 "${application_pids[@]}" || echo "start-desktop: applications did not exit within 15 seconds" >&2
+	wait_for_exit 10 "${application_pids[@]}" || echo "start-desktop: applications did not exit within 10 seconds" >&2
 
 	echo "start-desktop: stopping helpers" >&2
 	signal_pids TERM "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid"
-	wait_for_exit 6 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" || true
+	wait_for_exit 3 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" || true
 
 	if [ -n "$wallet_pid" ]; then
 		echo "start-desktop: SIGTERM KWallet $wallet_pid" >&2
 		signal_pids TERM "$wallet_pid"
-		wait_for_exit 3 "$wallet_pid" || true
+		wait_for_exit 2 "$wallet_pid" || true
 	fi
 	echo "start-desktop: SIGTERM session D-Bus $bus_pid and Xorg $xorg_pid" >&2
 	signal_pids TERM "$bus_pid" "$xorg_pid"

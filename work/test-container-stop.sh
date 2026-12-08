@@ -98,10 +98,12 @@ curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 
 # A process outside Plasma verifies that the container's whole cgroup is signalled.
 "$runtime" exec -d "$name" bash -c \
-	'trap '\''sleep 2; echo clean > /home/user/container-clean; exit 0'\'' TERM; while :; do sleep 1; done'
+	'echo $$ > /home/user/container-app.pid; trap '\''sleep 2; echo clean > /home/user/container-clean; exit 0'\'' TERM; while :; do sleep 1; done'
+app_pid=$("$runtime" exec "$name" cat /home/user/container-app.pid)
+"$runtime" exec "$name" kill -0 "$app_pid"
 
 start=$(date +%s)
-"$runtime" stop -t 25 "$name" >/dev/null
+"$runtime" stop -t 30 "$name" >/dev/null
 elapsed=$(($(date +%s) - start))
 "$runtime" logs "$name"
 "$runtime" cp "$name:/home/user/container-clean" "$work/marker" >/dev/null
@@ -109,6 +111,7 @@ grep -q clean "$work/marker"
 [ "$("$runtime" inspect -f '{{.State.ExitCode}}' "$name")" = 0 ]
 [ "$elapsed" -lt 30 ]
 
+"$runtime" logs "$name" | grep "SIGTERM application $app_pid (bash)"
 app_line=$("$runtime" logs "$name" | grep -n 'SIGTERM application' | head -1 | cut -d: -f1)
 bus_line=$("$runtime" logs "$name" | grep -n 'SIGTERM session D-Bus' | head -1 | cut -d: -f1)
 [ -n "$app_line" ] && [ -n "$bus_line" ] && [ "$app_line" -lt "$bus_line" ]
