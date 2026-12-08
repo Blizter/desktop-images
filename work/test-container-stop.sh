@@ -130,14 +130,14 @@ echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$exit_code" = 0 ]
 [ "$elapsed" -lt 30 ]
 
-grep 'SIGTERM application .* (python3)' "$work/container.log"
 python3 - "$work/container.log" <<'PY'
 import sys
 
 lines = open(sys.argv[1]).readlines()
 app = next((i for i, line in enumerate(lines, 1) if "SIGTERM application" in line), None)
 bus = next((i for i, line in enumerate(lines, 1) if "SIGTERM session D-Bus" in line), None)
-print(f"stop log order: application={app}, session D-Bus={bus}")
-assert app is not None and bus is not None and app < bus
+python_app = any("SIGTERM application" in line and "(python3)" in line for line in lines)
+print(f"stop log order: application={app}, session D-Bus={bus}; python={python_app}")
+assert python_app and app is not None and bus is not None and app < bus
 PY
 echo "container clean stop: ${elapsed}s"
