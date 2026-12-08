@@ -4,5 +4,5 @@ set -euo pipefail
 # The Kata container needs --no-sandbox; the VM does not. Both use the same Element config.
 entry="$BUILDROOT/usr/share/applications/element-desktop.desktop"
 sed -i '/^Exec=/s/ --no-sandbox//g' "$entry"
-! grep -q -- '--no-sandbox' "$entry"
+grep -q -- '--no-sandbox' "$entry" && exit 1
 grep -q -- '^Exec=.* --config /etc/element-desktop/config.json' "$entry"
