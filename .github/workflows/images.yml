@@ -276,6 +276,20 @@ jobs:
         run: |
           /opt/mkosi/bin/mkosi -C vm --base-tree=/work/rootfs --skeleton-tree=/work/skeleton \
             --workspace-directory=/work/ws --output-directory=/work/out --force build
+      - name: Check Element sandbox flags
+        run: |
+          set -euo pipefail
+          container_entry=/work/rootfs/usr/share/applications/element-desktop.desktop
+          grep '^Exec=' "$container_entry"
+          grep -q -- '^Exec=.*--no-sandbox --config /etc/element-desktop/config.json' "$container_entry"
+          loop=$(losetup --find --show --partscan /work/out/desktop-work.raw)
+          mkdir /work/vm-root
+          trap 'umount /work/vm-root; losetup -d "$loop"' EXIT
+          mount -o ro "${loop}p2" /work/vm-root
+          vm_entry=/work/vm-root/usr/share/applications/element-desktop.desktop
+          grep '^Exec=' "$vm_entry"
+          ! grep -q -- '--no-sandbox' "$vm_entry"
+          grep -q -- '^Exec=.* --config /etc/element-desktop/config.json' "$vm_entry"
       # zstd on parallel writers: 11x faster than the default zlib, same size (measured 2026-11-26).
       - name: qcow2
         working-directory: /work/out
