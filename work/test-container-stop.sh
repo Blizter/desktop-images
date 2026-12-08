@@ -102,7 +102,7 @@ done
 curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 
 # A process outside Plasma verifies that the container's whole cgroup is signalled.
-"$runtime" exec -d "$name" python3 -c \
+"$runtime" exec --user 1000:1000 -d "$name" python3 -c \
 	'import os, signal, time
 def stop(_, __):
     time.sleep(2)
@@ -114,8 +114,8 @@ with open("/home/user/container-app.pid", "w") as stream:
     stream.write(str(os.getpid()))
 while True:
     time.sleep(1)'
-app_pid=$("$runtime" exec "$name" cat /home/user/container-app.pid)
-"$runtime" exec "$name" kill -0 "$app_pid"
+app_pid=$("$runtime" exec --user 1000:1000 "$name" cat /home/user/container-app.pid)
+"$runtime" exec --user 1000:1000 "$name" kill -0 "$app_pid"
 
 start=$(date +%s)
 "$runtime" stop -t 30 "$name" >/dev/null
