@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Apply the small NoCloud contract written by windbreak, then unmount its disc."""
+
+import base64
+import binascii
+import ctypes
+import ipaddress
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import yaml
+
+SEED_DEVICE = "/dev/disk/by-label/cidata"
+SEED_MOUNT = Path("/run/windbreak/seed")
+NETWORK_DIRECTORY = Path("/run/systemd/network")
+ALLOWED_FILES = {
+    "/etc/windbreak/session.env": "0440",
+    "/run/windbreak/identity/passwd": "0444",
+    "/run/windbreak/identity/group": "0444",
+    "/run/windbreak/keyring/key": "0440",
+    "/run/kyber-tls/tls.crt": "0440",
+    "/run/kyber-tls/tls.key": "0440",
+}
+MAX_CONTENT_SIZE = 64 * 1024
+FILE_KEYS = {"path", "encoding", "content", "owner", "permissions"}
+
+
+def fail(message):
+    raise ValueError(f"windbreak-seed: {message}")
+
+
+def document(text, name):
+    first, separator, body = text.partition("\n")
+    if first != "#cloud-config" or not separator:
+        fail(f"{name} must start with #cloud-config")
+    try:
+        value = yaml.safe_load(body)
+    except yaml.YAMLError as error:
+        fail(f"invalid {name}: {error}")
+    if not isinstance(value, dict):
+        fail(f"{name} must contain an object")
+    return value
+
+
+def parse_user_data(text):
+    data = document(text, "user-data")
+    if set(data) != {"write_files"} or not isinstance(data["write_files"], list):
+        fail("user-data must contain only a write_files list")
+    if not 1 <= len(data["write_files"]) <= len(ALLOWED_FILES):
+        fail(f"write_files must contain 1..{len(ALLOWED_FILES)} entries")
+    parsed = []
+    paths = set()
+    for index, entry in enumerate(data["write_files"]):
+        if not isinstance(entry, dict) or set(entry) != FILE_KEYS:
+            fail(f"write_files[{index}] has unknown or missing keys")
+        path = entry["path"]
+        if path not in ALLOWED_FILES or path in paths:
+            fail(f"write_files[{index}] has a disallowed or duplicate path: {path}")
+        paths.add(path)
+        if entry["encoding"] != "b64" or entry["owner"] != "root:user":
+            fail(f"write_files[{index}] must use b64 and root:user")
+        if entry["permissions"] != ALLOWED_FILES[path]:
+            fail(f"write_files[{index}] must use mode {ALLOWED_FILES[path]} for {path}")
+        if not isinstance(entry["content"], str):
+            fail(f"write_files[{index}] content must be base64 text")
+        if len(entry["content"]) > 4 * ((MAX_CONTENT_SIZE + 2) // 3):
+            fail(f"write_files[{index}] exceeds the {MAX_CONTENT_SIZE}-byte content limit")
+        try:
+            content = base64.b64decode(entry["content"], validate=True)
+        except (binascii.Error, ValueError) as error:
+            fail(f"write_files[{index}] has invalid base64: {error}")
+        if len(content) > MAX_CONTENT_SIZE:
+            fail(f"write_files[{index}] exceeds the {MAX_CONTENT_SIZE}-byte content limit")
+        parsed.append(
+            {"path": path, "content": content, "mode": int(entry["permissions"], 8)}
+        )
+    return parsed
+
+
+def ipv4(value, description):
+    if not isinstance(value, str):
+        fail(f"{description} must be text")
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ipaddress.AddressValueError:
+        fail(f"invalid {description}: {value}")
+
+
+def parse_network(text):
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        fail(f"invalid network-config: {error}")
+    if not isinstance(data, dict) or set(data) != {"version", "ethernets"}:
+        fail("network-config must contain only version and ethernets")
+    if data["version"] != 2 or not isinstance(data["ethernets"], dict):
+        fail("network-config must be version 2 with ethernets")
+    if len(data["ethernets"]) != 1:
+        fail("network-config must contain exactly one ethernet entry")
+
+    rendered = []
+    seen_macs = set()
+    for name, nic in data["ethernets"].items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            fail("invalid ethernet entry name")
+        if not isinstance(nic, dict) or set(nic) != {
+            "match",
+            "addresses",
+            "routes",
+            "nameservers",
+        }:
+            fail(f"ethernets.{name} has unknown or missing keys")
+        if not isinstance(nic["match"], dict) or set(nic["match"]) != {"macaddress"}:
+            fail(f"ethernets.{name} must match only one MAC address")
+        mac = nic["match"]["macaddress"]
+        if not isinstance(mac, str) or not re.fullmatch(
+            r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}", mac
+        ):
+            fail(f"ethernets.{name} has an invalid MAC address")
+        mac = mac.lower()
+        if mac in seen_macs:
+            fail(f"duplicate MAC address: {mac}")
+        seen_macs.add(mac)
+        if not isinstance(nic["addresses"], list) or len(nic["addresses"]) != 1:
+            fail(f"ethernets.{name} must have exactly one address")
+        address = nic["addresses"][0]
+        if not isinstance(address, str):
+            fail(f"ethernets.{name} address must be text")
+        try:
+            address = str(ipaddress.IPv4Interface(address))
+        except ipaddress.AddressValueError:
+            fail(f"ethernets.{name} has an invalid IPv4 address/prefix")
+
+        if not isinstance(nic["routes"], list) or len(nic["routes"]) != 1:
+            fail(f"ethernets.{name} must have exactly one default route")
+        route = nic["routes"][0]
+        if not isinstance(route, dict) or set(route) != {"to", "via"}:
+            fail(f"ethernets.{name} route has unknown or missing keys")
+        if route["to"] not in ("0.0.0.0/0", "default"):
+            fail(f"ethernets.{name} route must be 0.0.0.0/0")
+        gateway = ipv4(route["via"], f"ethernets.{name} gateway")
+
+        nameservers = nic["nameservers"]
+        if not isinstance(nameservers, dict) or set(nameservers) != {"addresses"}:
+            fail(f"ethernets.{name} nameservers has unknown or missing keys")
+        if not isinstance(nameservers["addresses"], list) or not nameservers["addresses"]:
+            fail(f"ethernets.{name} needs a nameserver")
+        dns = [
+            ipv4(server, f"ethernets.{name} nameserver")
+            for server in nameservers["addresses"]
+        ]
+
+        lines = [
+            "[Match]",
+            f"MACAddress={mac}",
+            "",
+            "[Network]",
+            f"Address={address}",
+        ]
+        lines.extend(f"DNS={server}" for server in dns)
+        lines.extend(
+            [
+                "IPv6AcceptRA=no",
+                "LinkLocalAddressing=no",
+                "",
+                "[Route]",
+                "Destination=0.0.0.0/0",
+                f"Gateway={gateway}",
+                "",
+            ]
+        )
+        rendered.append((name, "\n".join(lines)))
+    return rendered
+
+
+def write_files(entries, root=Path("/")):
+    for entry in entries:
+        destination = root / entry["path"].lstrip("/")
+        destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(destination, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb", closefd=False) as output:
+                output.write(entry["content"])
+            os.fchmod(descriptor, entry["mode"])
+            os.fchown(descriptor, 0, 1000)
+        finally:
+            os.close(descriptor)
+
+
+def write_network(rendered, directory=NETWORK_DIRECTORY):
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for name, contents in rendered:
+        destination = directory / f"10-windbreak-{name}.network"
+        destination.write_text(contents, encoding="utf-8")
+        destination.chmod(0o644)
+
+
+def apply_hostname(meta_data):
+    if not meta_data.strip():
+        return
+    try:
+        data = yaml.safe_load(meta_data) or {}
+    except yaml.YAMLError as error:
+        fail(f"invalid meta-data: {error}")
+    if not isinstance(data, dict):
+        fail("meta-data must contain an object")
+    hostname = data.get("local-hostname", data.get("hostname"))
+    if hostname is None:
+        return
+    if not isinstance(hostname, str) or not re.fullmatch(
+        r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", hostname
+    ):
+        fail("meta-data has an invalid hostname")
+    encoded = hostname.encode()
+    if ctypes.CDLL(None).sethostname(encoded, len(encoded)) != 0:
+        raise OSError(ctypes.get_errno(), "sethostname failed")
+
+
+def main():
+    SEED_MOUNT.mkdir(mode=0o755, parents=True, exist_ok=True)
+    subprocess.run(["mount", "-o", "ro", SEED_DEVICE, str(SEED_MOUNT)], check=True)
+    try:
+        user_data = (SEED_MOUNT / "user-data").read_text(encoding="utf-8")
+        network_config = (SEED_MOUNT / "network-config").read_text(encoding="utf-8")
+        meta_path = SEED_MOUNT / "meta-data"
+        meta_data = meta_path.read_text(encoding="utf-8") if meta_path.exists() else ""
+        entries = parse_user_data(user_data)
+        rendered = parse_network(network_config)
+        write_files(entries)
+        write_network(rendered)
+        apply_hostname(meta_data)
+    finally:
+        subprocess.run(["umount", str(SEED_MOUNT)], check=True)
+
+
+if __name__ == "__main__":
+    main()

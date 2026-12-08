@@ -46,6 +46,149 @@ foreground. The Kyber settings come from environment variables the operator sets
 default, with a public development key), a second viewer and the clipboard are all off, set
 explicitly.
 
+## NixOS build (work in progress)
+
+The W0 NixOS spike is beside the existing Dockerfile/mkosi path; it does not replace or change it.
+It has no desktop, Kyber, Xfce, CI, or release publishing yet. **No NixOS image has been built or
+booted yet.** The flake pins `nixos-26.11` and exports:
+
+- `nixosModules.{appliance, session, image-incus-vm}`;
+- `nixosConfigurations.{spike, nix-builder}`;
+- `packages.x86_64-linux.spike-vm`, producing `desktop-spike-vm.qcow2`,
+  `desktop-spike-vm-metadata.tar.xz`, and both sha256 files;
+- host-independent evaluation and settings-parser checks, plus the Linux/KVM-only
+  `checks.x86_64-linux.spike-contract` VM test.
+
+`windbreak-seed` mounts the NoCloud disc read-only by label `cidata`, accepts JSON and the YAML
+form emitted by windbreak's `yaml.Marshal`, rejects unknown keys, and applies only `write_files`
+with base64 content, owner `root:user`, and modes. It writes networkd configuration for v2
+`ethernets` with `match.macaddress`, one static IPv4 address/prefix, one `0.0.0.0/0` route, and DNS
+(which may differ from the gateway). Each allow-listed path has one pinned mode, and the reader
+accepts at most six entries of at most 64 KiB each.
+If a real Incus boot shows that this disc contract differs, the design's fallback is a cloud-init
+module, not an operator change. `windbreak-identity` validates the seeded passwd/group lines and
+runs `systemd-sysusers` for uid/gid 1000, defaulting to `user` without a disc. The home script only
+formats a blank whole disk; an existing filesystem must be ext4 labelled `windbreak-home`.
+
+Evaluate without a Linux builder:
+
+```sh
+nix flake check --no-build --all-systems
+nix build .#checks.aarch64-darwin.seed-parser  # on an Apple Silicon Mac
+nix build --dry-run .#packages.x86_64-linux.spike-vm
+```
+
+The eval assertions cover no sshd, Nix, Incus agent, sudo, console getty, or declared uid 1000, and
+forbid the usual network clients in the system path. The build-time closure walk remains required:
+a store path can be reachable without being on `PATH`.
+
+### Checklist B: build and boot after `nix-builder` exists
+
+Start the builder on node2 only for this work. Run these commands in its checkout of this branch.
+Infrastructure supplies a 40 GiB ext4 root labelled `nixos` and a separate 260 GiB ext4 store volume
+labelled `nix`. The bootstrap copies and verifies the running closure on the latter. The flake mounts
+`/nix` with `neededForBoot=true`, so stage 1 mounts that populated volume before switching root to
+the init path and `/run/current-system`, both of which live in its store. Nix substitutes only from
+`cache.nixos.org` with its pinned public key; SSH and all inbound firewall ports stay closed.
+
+```sh
+incus start node2:nix-builder
+incus exec node2:nix-builder -- test -c /dev/kvm
+incus exec node2:nix-builder -- nix --extra-experimental-features 'nix-command flakes' config show | grep -E 'sandbox|system-features'
+
+# Inside nix-builder, in /root/src/desktop-images:
+git clone https://github.com/Blizter/desktop-images.git /root/src/desktop-images
+cd /root/src/desktop-images
+git switch feat/nixos-w0
+/usr/bin/time -p nix build .#spike-vm --no-link --print-out-paths  # cold build: record it
+OUT=$(nix build .#spike-vm --no-link --print-out-paths)             # warm build: record it
+nix build .#checks.x86_64-linux.spike-contract
+DISK="$OUT/desktop-spike-vm.qcow2"
+META="$OUT/desktop-spike-vm-metadata.tar.xz"
+du -h "$DISK" "$META"
+qemu-img check "$DISK"
+(cd "$OUT" && sha256sum -c desktop-spike-vm.qcow2.sha256 desktop-spike-vm-metadata.tar.xz.sha256)
+qemu-img info --output=json "$DISK" | python3 -c \
+  'import json,sys; n=json.load(sys.stdin)["virtual-size"]; assert n % 2**30 == 0, n; print(n // 2**30, "GiB")'
+tar -tJvf "$META"
+qemu-img convert -O raw "$DISK" /var/tmp/w0-incus.raw
+truncate -s +12288 /var/tmp/w0-incus.raw
+sgdisk --move-second-header /var/tmp/w0-incus.raw
+sgdisk --verify /var/tmp/w0-incus.raw
+rm /var/tmp/w0-incus.raw
+
+# Build-time closure policy; investigate every unallowlisted hit.
+TOP=$(nix build .#nixosConfigurations.spike.config.system.build.toplevel --no-link --print-out-paths)
+nix path-info -r "$TOP" | while read -r path; do
+  find "$path" -type f -perm /111 -printf '%f %p\n'
+done | sort -u | grep -E '^(curl|wget|nc|ncat|socat|ssh|scp|sftp|busybox|sudo|nix|telnet|ftp) ' && exit 1
+```
+
+The VM test asserts file contents/modes/owners, uid/gid 0 and 1000, static address/route/DNS, the
+read-only desktop namespace, both placeholder answers and certificate trust, external listeners,
+home persistence across reboot, no-disc behaviour, and power-off within 90 seconds after the
+placeholder dies. Record cold/warm build times, compressed and installed sizes, and create-to-agent
+boot time. Measure the Debian image's boot time the same day for comparison.
+
+First Linux run: check whether the contract-test node boots through BIOS. If it does, the image
+module's `/boot` mount by label `ESP` may fail there; fix the test's boot setup and record the result
+without weakening the Incus image's UEFI boot contract.
+
+Copy `$OUT` from the builder to the operator machine with `incus file pull` (substitute its value):
+
+```sh
+incus file pull "node2:nix-builder${OUT}/desktop-spike-vm.qcow2" .
+incus file pull "node2:nix-builder${OUT}/desktop-spike-vm-metadata.tar.xz" .
+incus image import desktop-spike-vm-metadata.tar.xz desktop-spike-vm.qcow2 node3: \
+  --project desktops --alias spike/desktop-nixos-vm
+```
+
+Then use `checks/node3-spike.sh`, the W0 adaptation of `docs/spike/spike.sh`; it has no `runcmd`
+and uses the operator's MAC match. It touches only `spike-nixos-1`, `spike-nixos-home`, and the throwaway image alias.
+The VM deliberately has no `user.windbreak.*` keys. The operator's `UnmanagedInstance` warning event
+is expected. Never add those keys back: `user.windbreak.owner` makes the five-minute sweep treat
+the VM as operator-managed and delete it as an orphan.
+
+```sh
+sh checks/node3-spike.sh create
+sh checks/node3-spike.sh watch
+sh checks/node3-spike.sh log
+sh checks/node3-spike.sh status
+# Home reuse: delete, create again, and inspect the mount/identity report on the console.
+sh checks/node3-spike.sh delete
+sh checks/node3-spike.sh create
+sh checks/node3-spike.sh log
+# Final cleanup:
+sh checks/node3-spike.sh purge
+incus image delete node3:spike/desktop-nixos-vm --project desktops
+incus stop node2:nix-builder
+```
+
+The session ACL is on the profile NIC and the router fences VLAN 30. The placeholder is **not**
+reachable directly from the Mac. Put the generated certificate from `checks/node3-spike.sh` into a
+throwaway copy of `docs/spike/s2.yaml`, apply that copy, and open
+`https://spike-desktops.wewindemo.com/webclient/`. Add the equivalent throwaway plain-HTTP Gateway
+route on 8444 for `GET /state`, or make that request from the permitted gateway network namespace.
+Remove both routes after the spike. The node3 script sets a test-only 600-second self-SIGTERM;
+`watch` must end with Incus reporting `Stopped`, proving the desktop's power-off action. The
+`nixosTest` also kills the placeholder directly. The VM has no Incus agent, so `incus exec` is not
+available.
+
+W0 still needs these boot answers:
+
+- **Disc label and names:** on node3, inspect the ISO attached to `cloud-init:config`, expected at
+  `/var/lib/incus/virtual-machines/spike-nixos-1/config.iso` (locate it under that VM's directory if
+  different): `isoinfo -d -i <iso>` and `isoinfo -f -i <iso>`. Expect `cidata`, `user-data`,
+  `meta-data`, and `network-config`.
+- **sysusers uid 1000:** `nix build .#checks.x86_64-linux.spike-contract` checks `getent`; the node3
+  serial report also prints uid/gid 0 and 1000.
+- **Nested KVM:** `incus exec node2:nix-builder -- ls -l /dev/kvm`, then run the same VM test.
+
+No Nix CI workflow is added yet. The later `.github/workflows/nix.yml` will run secret/prek/eval
+checks on a hosted runner; build, `nixosTest`, real-qcow2 boot, and closure/SBOM scans on the
+self-hosted `nix` builder; publish release/OCI assets only from `main`; and reproduce Kyber builds
+weekly. The existing images workflow stays unchanged.
+
 ## Licence
 
 AGPL-3.0, the whole repository ([LICENSE](LICENSE)), the same as Kyber.

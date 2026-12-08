@@ -1,0 +1,83 @@
+{
+  description = "Windbreak desktop images";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      spike = self.nixosConfigurations.spike;
+      seedPython = pkgs: pkgs.python3.withPackages (python: [ python.pyyaml ]);
+      evalPath = derivation: builtins.unsafeDiscardStringContext (
+        builtins.seq derivation.drvPath "${derivation}"
+      );
+    in
+    {
+      nixosModules = {
+        appliance = import ./modules/appliance.nix;
+        session = import ./modules/session;
+        image-incus-vm = import ./modules/image/incus-vm.nix;
+      };
+
+      nixosConfigurations = {
+        spike = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = with self.nixosModules; [
+            appliance
+            session
+            image-incus-vm
+            ./profiles/spike.nix
+          ];
+        };
+
+        nix-builder = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = [ ./profiles/nix-builder.nix ];
+        };
+      };
+
+      packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
+
+      checks = lib.genAttrs systems (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          evalReport = builtins.toJSON {
+            image = evalPath spike.config.system.build.incusVmImage;
+            toplevel = evalPath spike.config.system.build.toplevel;
+            builderToplevel = evalPath self.nixosConfigurations.nix-builder.config.system.build.toplevel;
+            release = spike.config.system.nixos.release;
+            policy = spike.config.windbreak.policy;
+            sshd = spike.config.services.openssh.enable;
+            nix = spike.config.nix.enable;
+            sudo = spike.config.security.sudo.enable;
+            incusAgent = spike.config.virtualisation.incus.agent.enable;
+            ttyGetty = spike.config.systemd.services."getty@tty1".enable;
+            serialGetty = spike.config.systemd.services."serial-getty@ttyS0".enable;
+          };
+        in
+        {
+          eval = pkgs.writeText "windbreak-w0-eval.json" evalReport;
+          seed-parser = pkgs.runCommand "windbreak-seed-tests" {
+            nativeBuildInputs = [ (seedPython pkgs) ];
+          } ''
+            python ${./checks/seed_test.py} ${./pkgs/windbreak-session/windbreak-seed}
+            python ${./checks/identity_test.py} ${./pkgs/windbreak-session/windbreak-identity}
+            ! grep -q 'user\.windbreak\.' ${./checks/node3-spike.sh}
+            grep -q 'incus image alias show' ${./checks/node3-spike.sh}
+            grep -q 'incus image delete node3:spike/desktop-nixos-vm' ${./README.md}
+            touch $out
+          '';
+        }
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          spike-contract = import ./checks/contract.nix { inherit self pkgs; };
+        }
+      );
+    };
+}

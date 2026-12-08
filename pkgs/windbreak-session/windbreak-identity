@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Create the contract's uid/gid 1000 from the seeded identity at boot."""
+
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+
+IDENTITY = Path("/run/windbreak/identity")
+SYSUSERS = Path("/run/sysusers.d/windbreak.conf")
+
+
+def fail(message):
+    raise ValueError(f"windbreak-identity: {message}")
+
+
+def one_line(path):
+    text = path.read_text(encoding="utf-8")
+    if text.count("\n") != 1 or not text.endswith("\n"):
+        fail(f"{path} must contain exactly one line")
+    return text[:-1]
+
+
+def seeded_identity():
+    passwd_path = IDENTITY / "passwd"
+    group_path = IDENTITY / "group"
+    if not passwd_path.exists() and not group_path.exists():
+        return "user", "Windbreak User"
+    if not passwd_path.exists() or not group_path.exists():
+        fail("identity needs both passwd and group")
+
+    passwd = one_line(passwd_path).split(":")
+    group = one_line(group_path).split(":")
+    if len(passwd) != 7 or len(group) != 4:
+        fail("invalid passwd or group entry")
+    name, password, uid, gid, display, home, shell = passwd
+    if name == "root" or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}\$?", name):
+        fail("unsafe login name")
+    if password != "x" or uid != "1000" or gid != "1000":
+        fail("identity must use x and uid/gid 1000")
+    if home != "/home/user" or shell != "/bin/bash":
+        fail("identity has the wrong home or shell")
+    if any(ord(character) < 32 or ord(character) == 127 for character in display):
+        fail("display name contains a control character")
+    if group != [name, "x", "1000", ""]:
+        fail("group entry does not match the passwd entry")
+    return name, display
+
+
+def main():
+    name, display = seeded_identity()
+    SYSUSERS.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    SYSUSERS.write_text(
+        f"g {name} 1000\n"
+        f"u {name} 1000:1000 {json.dumps(display, ensure_ascii=False)} /home/user /bin/bash\n",
+        encoding="utf-8",
+    )
+    SYSUSERS.chmod(0o644)
+    subprocess.run(["systemd-sysusers", str(SYSUSERS)], check=True)
+    if pwd.getpwuid(0).pw_name != "root" or grp.getgrgid(0).gr_name != "root":
+        fail("uid/gid 0 is not root")
+    if pwd.getpwuid(1000).pw_name != name or grp.getgrgid(1000).gr_name != name:
+        fail("systemd-sysusers did not create the requested uid/gid 1000")
+
+
+if __name__ == "__main__":
+    main()
