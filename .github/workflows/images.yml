@@ -263,8 +263,9 @@ jobs:
           runroot = "/work/containers/run"
           EOF
           export CONTAINERS_STORAGE_CONF=/tmp/containers.conf
-          podman load --input /tmp/desktop-work-docker/desktop-work.docker.tar
-          CONTAINER_RUNTIME=podman work/test-container-stop.sh "ghcr.io/blizter/desktop-work:$VERSION"
+          image_id=$(podman load --input /tmp/desktop-work-docker/desktop-work.docker.tar | awk '/^Loaded image: / { print $3 }')
+          [ -n "$image_id" ]
+          CONTAINER_RUNTIME=podman work/test-container-stop.sh "$image_id"
       # The skeleton tree, laid down before the packages, adds /efi (the EFI partition's mount
       # point, where bootctl installs), which the container image lacks.
       - name: Build
