@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2329 # the cleanup functions are reached from traps
 # The session's desktop and its Kyber server, as windbreak's desktop contract has it: uid 1000,
 # a read-only root, scratch files in /tmp, the user's own in HOME. It stays in the foreground;
 # when any part exits, so does the container, and the session ends.
@@ -57,6 +58,113 @@ scratch=/tmp/desktop
 export XDG_RUNTIME_DIR=$scratch/run
 mkdir -p "$scratch/run" /tmp/kyber /tmp/xkb
 chmod 700 "$scratch" "$scratch/run" /tmp/kyber
+
+xorg_pid=
+pulseaudio_pid=
+plasma_pid=
+kycontroller_pid=
+agent_pid=
+bus_pid=
+stopping=0
+
+signal_pids() {
+	local signal=$1 pid
+	shift
+	for pid in "$@"; do
+		[ -z "$pid" ] || kill -"$signal" "$pid" 2>/dev/null || true
+	done
+}
+
+# Poll for the named PIDs, within both this stage's allowance and the 25-second stop budget.
+wait_for_exit() {
+	local seconds=$1 pid alive
+	local deadline=$((SECONDS + seconds))
+	shift
+	while [ "$SECONDS" -lt "$deadline" ] && [ "$SECONDS" -lt 25 ]; do
+		alive=0
+		for pid in "$@"; do
+			[ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || alive=1
+		done
+		[ "$alive" -eq 1 ] || return 0
+		sleep 1
+	done
+	return 1
+}
+
+stop_desktop() {
+	[ "$stopping" -eq 0 ] || return 0
+	stopping=1
+	trap '' TERM INT
+	SECONDS=0
+	echo "start-desktop: stopping the desktop" >&2
+
+	wallet_pid=
+	if [ -n "$bus_pid" ]; then
+		wallet_pid=$(timeout 1s dbus-send --session --print-reply=literal \
+			--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+			org.freedesktop.DBus.GetConnectionUnixProcessID string:org.kde.kwalletd6 2>/dev/null \
+			| awk '{print $2}') || wallet_pid=
+	fi
+
+	# Ask for a graphical logout first, but do not wait for its effect if the request failed.
+	# Applications that remain after it get a clean SIGTERM below, before their infrastructure.
+	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
+		if timeout 1s dbus-send --session --print-reply=literal --dest=org.kde.Shutdown /Shutdown \
+			org.kde.Shutdown.logout >/dev/null 2>&1; then
+			wait_for_exit 5 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 5 seconds" >&2
+		else
+			echo "start-desktop: Plasma logout request failed; stopping applications now" >&2
+		fi
+	fi
+
+	# The service's unified-v2 cgroup in a VM, or the container's own cgroup root. Unlike a
+	# UID-wide kill this cannot touch another session. Keep the infrastructure applications need
+	# while they save; everything else, including close-to-tray Electron clients, gets SIGTERM.
+	cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
+	cgroup_procs=/sys/fs/cgroup${cgroup}/cgroup.procs
+	application_pids=()
+	if [ -r "$cgroup_procs" ]; then
+		keep=" $$ $PPID $xorg_pid $pulseaudio_pid $kycontroller_pid $agent_pid $bus_pid $wallet_pid "
+		while read -r pid; do
+			case $keep in *" $pid "*) continue ;; esac
+			[ -r "/proc/$pid/comm" ] || continue
+			read -r comm <"/proc/$pid/comm"
+			[ "$comm" != kwalletd6 ] || continue
+			echo "start-desktop: SIGTERM application $pid ($comm)" >&2
+			application_pids+=("$pid")
+			kill -TERM "$pid" 2>/dev/null || true
+		done <"$cgroup_procs"
+	else
+		echo "start-desktop: cannot read $cgroup_procs" >&2
+	fi
+	wait_for_exit 10 "${application_pids[@]}" || echo "start-desktop: applications did not exit within 10 seconds" >&2
+
+	echo "start-desktop: stopping helpers" >&2
+	signal_pids TERM "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid"
+	wait_for_exit 3 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" || true
+
+	if [ -n "$wallet_pid" ]; then
+		echo "start-desktop: SIGTERM KWallet $wallet_pid" >&2
+		signal_pids TERM "$wallet_pid"
+		wait_for_exit 2 "$wallet_pid" || true
+	fi
+	echo "start-desktop: SIGTERM session D-Bus $bus_pid and Xorg $xorg_pid" >&2
+	signal_pids TERM "$bus_pid" "$xorg_pid"
+	wait_for_exit 2 "$bus_pid" "$xorg_pid" || true
+	echo "start-desktop: desktop stopped" >&2
+}
+
+on_exit() {
+	local status=$?
+	trap - EXIT
+	stop_desktop
+	exit "$status"
+}
+
+# tini and KillMode=mixed send the stop signal to this process only. EXIT also cleans up when
+# one part fails, and on the error exits above during start-up.
+trap 'exit 0' TERM INT
+trap on_exit EXIT
 
 # The page's TLS key: the one given, or one made for this session and gone with /tmp. (The
 # stream's certificate is Kyber's own, generated at start and pinned by the client.)
@@ -147,6 +255,7 @@ EOF
 
 /usr/lib/xorg/Xorg "$DISPLAY" -config "$scratch/xorg.conf" -logfile "$scratch/xorg.log" \
 	-nolisten tcp -noreset -novtswitch -sharevts &
+xorg_pid=$!
 for _ in $(seq 100); do xset q >/dev/null 2>&1 && break; sleep 0.1; done
 xset q >/dev/null || { cat "$scratch/xorg.log" >&2; exit 1; }
 xset s off -dpms
@@ -158,21 +267,31 @@ setxkbmap -layout "${KEYBOARD_LAYOUT:-us}"
 pulseaudio --daemonize=no --exit-idle-time=-1 --realtime=no --high-priority=no -n \
 	--load=module-native-protocol-unix \
 	--load="module-null-sink sink_name=desktop rate=48000 sink_properties=device.description=Desktop" &
+pulseaudio_pid=$!
 for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
 
 # KDE Plasma, without systemd (/etc/xdg/startkderc) and without compositing: on a virtual
 # screen with no GPU it only costs CPU. Logging out of it ends the session. Its wallet opens
 # first, with the user's key (windbreak-keyring), so no app asks for a wallet password. The
 # warnings before the session's end (windbreak-session-end) need its D-Bus session too; detached,
-# so Plasma never waits for them.
-KWIN_COMPOSE=N dbus-run-session -- sh -c 'windbreak-keyring; (windbreak-session-end &); exec startplasma-x11' &
+# so Plasma never waits for them. The bus has its own lifetime: it must outlive Plasma's logout
+# long enough for the wallet to close.
+dbus-daemon --session --fork --print-address=3 --print-pid=4 \
+	3>"$scratch/run/bus-address" 4>"$scratch/run/bus-pid"
+export DBUS_SESSION_BUS_ADDRESS
+DBUS_SESSION_BUS_ADDRESS=$(<"$scratch/run/bus-address")
+bus_pid=$(<"$scratch/run/bus-pid")
+KWIN_COMPOSE=N sh -c 'windbreak-keyring; (windbreak-session-end &); exec startplasma-x11' &
+plasma_pid=$!
 # Firefox's files (295 MB) into memory while Plasma starts, at idle priority: its first launch then
 # takes 3.0 s instead of 5.3 s, reading them through the VM's shared filesystem (measured 2026-11-25).
 (nice -n 19 ionice -c 3 find /usr/lib/firefox-esr -type f -exec cat {} + >/dev/null 2>&1 &)
 kycontroller &
+kycontroller_pid=$!
 # Not one of the parts below: without it the operator just stops seeing who is connected.
-(session-agent &)
+session-agent &
+agent_pid=$!
 
-wait -n
+wait -n "$xorg_pid" "$pulseaudio_pid" "$plasma_pid" "$kycontroller_pid" || true
 echo "start-desktop: a part of the desktop exited, ending the session" >&2
 exit 1

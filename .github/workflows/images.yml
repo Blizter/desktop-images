@@ -179,6 +179,23 @@ jobs:
           path: ${{ runner.temp }}/desktop-work.docker.tar
           compression-level: 0
 
+  container-stop:
+    name: container clean stop
+    needs: [work, changes]
+    if: github.ref != 'refs/heads/main' && inputs.work_tag == '' && needs.changes.outputs.vm == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-work-docker
+          path: /tmp/desktop-work-docker
+      - name: Test tini and the stop sequence in Docker
+        run: |
+          image_id=$(docker load --input /tmp/desktop-work-docker/desktop-work.docker.tar | awk '/^Loaded image/ { print $NF }')
+          [ -n "$image_id" ]
+          work/test-container-stop.sh "$image_id"
+
   vm:
     name: VM disk
     needs: [work, changes]

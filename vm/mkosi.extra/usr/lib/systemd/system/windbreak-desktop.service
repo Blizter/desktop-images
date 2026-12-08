@@ -6,7 +6,7 @@
 # powers off, and the operator sees it stopped.
 [Unit]
 Description=The session's desktop (windbreak)
-After=cloud-init-network.service windbreak-home.service network-online.target
+After=cloud-init-network.service windbreak-home.service network-online.target dbus.service
 Wants=cloud-init-network.service network-online.target
 Requires=windbreak-home.service
 # Without a session (a VM booted by hand) the VM stays at its console.
@@ -24,6 +24,10 @@ Environment=PATH=/opt/kyber/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 Environment=LD_LIBRARY_PATH=/opt/kyber/lib:/opt/kyber/lib/x86_64-linux-gnu:/opt/kyber/lib64
 WorkingDirectory=/home/user
 ExecStart=/usr/local/bin/start-desktop
+# Let start-desktop log applications out before systemd kills anything left in the cgroup. The
+# operator allows 90 seconds for the whole VM stop; this leaves time for the home unmount.
+KillMode=mixed
+TimeoutStopSec=60s
 ProtectSystem=strict
 ReadWritePaths=/home/user
 PrivateTmp=yes
