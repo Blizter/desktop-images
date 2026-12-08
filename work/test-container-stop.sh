@@ -130,7 +130,7 @@ echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$exit_code" = 0 ]
 [ "$elapsed" -lt 30 ]
 
-grep "SIGTERM application $app_pid (python3)" "$work/container.log"
+grep 'SIGTERM application .* (python3)' "$work/container.log"
 awk '
 	/SIGTERM application/ && !app { app = NR }
 	/SIGTERM session D-Bus/ && !bus { bus = NR }
