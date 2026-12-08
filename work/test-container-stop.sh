@@ -105,12 +105,15 @@ curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 "$runtime" exec --user 1000:1000 -d "$name" python3 -c \
 	'import os, signal, time
 def stop(_, __):
-    with open("/home/user/container-clean", "w") as stream:
-        stream.write("clean\n")
+    print("CONTAINER TEST APP: SIGTERM", flush=True)
+    fd = os.open("/home/user/container-clean", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    os.write(fd, b"clean\n")
+    os.close(fd)
     os._exit(0)
 signal.signal(signal.SIGTERM, stop)
 with open("/home/user/container-app.pid", "w") as stream:
     stream.write(str(os.getpid()))
+print("CONTAINER TEST APP: ready", flush=True)
 while True:
     time.sleep(1)'
 app_pid=$("$runtime" exec --user 1000:1000 "$name" cat /home/user/container-app.pid)
