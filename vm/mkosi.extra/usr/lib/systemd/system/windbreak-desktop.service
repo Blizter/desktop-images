@@ -6,7 +6,7 @@
 # powers off, and the operator sees it stopped.
 [Unit]
 Description=The session's desktop (windbreak)
-After=cloud-init-network.service windbreak-home.service network-online.target
+After=cloud-init-network.service windbreak-home.service network-online.target dbus.service
 Wants=cloud-init-network.service network-online.target
 Requires=windbreak-home.service
 # Without a session (a VM booted by hand) the VM stays at its console.
