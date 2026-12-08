@@ -122,7 +122,7 @@ app_pid=$("$runtime" exec --user 1000:1000 "$name" cat /home/user/container-app.
 start=$(date +%s)
 "$runtime" stop -t 30 "$name" >/dev/null
 elapsed=$(($(date +%s) - start))
-"$runtime" logs "$name" >"$work/container.log"
+"$runtime" logs "$name" >"$work/container.log" 2>&1
 cat "$work/container.log"
 "$runtime" cp "$name:/home/user/container-clean" "$work/container-clean" >/dev/null
 ls -l "$work/container-clean"
