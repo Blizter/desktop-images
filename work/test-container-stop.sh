@@ -131,7 +131,11 @@ echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$elapsed" -lt 30 ]
 
 "$runtime" logs "$name" | grep "SIGTERM application $app_pid (python3)"
-app_line=$("$runtime" logs "$name" | awk '/SIGTERM application/ && !line { line = NR } END { print line }')
-bus_line=$("$runtime" logs "$name" | awk '/SIGTERM session D-Bus/ && !line { line = NR } END { print line }')
-[ -n "$app_line" ] && [ -n "$bus_line" ] && [ "$app_line" -lt "$bus_line" ]
+"$runtime" logs "$name" | awk '
+	/SIGTERM application/ && !app { app = NR }
+	/SIGTERM session D-Bus/ && !bus { bus = NR }
+	END {
+		print "stop log order: application=" app ", session D-Bus=" bus
+		if (!app || !bus || app >= bus) exit 1
+	}'
 echo "container clean stop: ${elapsed}s"
