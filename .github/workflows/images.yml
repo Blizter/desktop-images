@@ -282,8 +282,8 @@ jobs:
           container_entry=/work/rootfs/usr/share/applications/element-desktop.desktop
           grep '^Exec=' "$container_entry"
           grep -q -- '^Exec=.*--no-sandbox --config /etc/element-desktop/config.json' "$container_entry"
-          read -r start sectors < <(sfdisk --json /work/out/desktop-work.raw | python3 -c \
-            'import json, sys; p = json.load(sys.stdin)["partitiontable"]["partitions"][1]; print(p["start"], p["size"])')
+          read -r start sectors < <(sgdisk -i 2 /work/out/desktop-work.raw | awk -F'[: ]+' \
+            '/^First sector:/ { start = $3 } /^Partition size:/ { sectors = $3 } END { print start, sectors }')
           dd if=/work/out/desktop-work.raw of=/work/vm-root.ext4 bs=512 \
             skip="$start" count="$sectors" conv=sparse status=none
           vm_entry=/work/vm-element.desktop
