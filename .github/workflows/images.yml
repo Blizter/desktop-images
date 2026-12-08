@@ -282,14 +282,16 @@ jobs:
           container_entry=/work/rootfs/usr/share/applications/element-desktop.desktop
           grep '^Exec=' "$container_entry"
           grep -q -- '^Exec=.*--no-sandbox --config /etc/element-desktop/config.json' "$container_entry"
-          loop=$(losetup --find --show --partscan /work/out/desktop-work.raw)
-          mkdir /work/vm-root
-          trap 'umount /work/vm-root; losetup -d "$loop"' EXIT
-          mount -o ro "${loop}p2" /work/vm-root
-          vm_entry=/work/vm-root/usr/share/applications/element-desktop.desktop
+          read -r start sectors < <(sfdisk --json /work/out/desktop-work.raw | python3 -c \
+            'import json, sys; p = json.load(sys.stdin)["partitiontable"]["partitions"][1]; print(p["start"], p["size"])')
+          dd if=/work/out/desktop-work.raw of=/work/vm-root.ext4 bs=512 \
+            skip="$start" count="$sectors" conv=sparse status=none
+          vm_entry=/work/vm-element.desktop
+          debugfs -R 'cat /usr/share/applications/element-desktop.desktop' /work/vm-root.ext4 >"$vm_entry"
           grep '^Exec=' "$vm_entry"
           grep -q -- '--no-sandbox' "$vm_entry" && exit 1
           grep -q -- '^Exec=.* --config /etc/element-desktop/config.json' "$vm_entry"
+          rm /work/vm-root.ext4 "$vm_entry"
       # zstd on parallel writers: 11x faster than the default zlib, same size (measured 2026-11-26).
       - name: qcow2
         working-directory: /work/out
