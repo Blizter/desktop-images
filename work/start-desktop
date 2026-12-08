@@ -95,12 +95,13 @@ stop_desktop() {
 	trap - TERM INT
 	echo "start-desktop: stopping the desktop" >&2
 
-	# Plasma asks its applications to save and close, without a confirmation dialog. The
-	# applications must finish before their wallet, D-Bus session and X server disappear.
+	# Plasma asks its applications to save and close, without a confirmation dialog. Its own
+	# client and exit-notification waits can total 30 seconds. Applications must finish before
+	# their wallet, D-Bus session and X server disappear.
 	if [ -n "$plasma_pid" ] && kill -0 "$plasma_pid" 2>/dev/null; then
 		busctl --user --timeout=1s call org.kde.Shutdown /Shutdown org.kde.Shutdown logout \
 			>/dev/null 2>&1 || true
-		wait_for_exit 25 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 25 seconds" >&2
+		wait_for_exit 35 "$plasma_pid" || echo "start-desktop: Plasma did not exit within 35 seconds" >&2
 	fi
 	signal_pids TERM "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" "$plasma_pid"
 	wait_for_exit 3 "$kycontroller_pid" "$agent_pid" "$pulseaudio_pid" "$plasma_pid" || true
