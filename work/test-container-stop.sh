@@ -105,7 +105,6 @@ curl -k -fsS -o /dev/null https://127.0.0.1:8443/webclient/
 "$runtime" exec --user 1000:1000 -d "$name" python3 -c \
 	'import os, signal, time
 def stop(_, __):
-    time.sleep(2)
     with open("/home/user/container-clean", "w") as stream:
         stream.write("clean\n")
     os._exit(0)
