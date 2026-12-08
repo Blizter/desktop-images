@@ -120,7 +120,8 @@ app_pid=$("$runtime" exec --user 1000:1000 "$name" cat /home/user/container-app.
 start=$(date +%s)
 "$runtime" stop -t 30 "$name" >/dev/null
 elapsed=$(($(date +%s) - start))
-"$runtime" logs "$name"
+"$runtime" logs "$name" >"$work/container.log"
+cat "$work/container.log"
 "$runtime" cp "$name:/home/user/container-clean" "$work/container-clean" >/dev/null
 ls -l "$work/container-clean"
 cat "$work/container-clean"
@@ -130,12 +131,12 @@ echo "container exit code: $exit_code; stop time: ${elapsed}s"
 [ "$exit_code" = 0 ]
 [ "$elapsed" -lt 30 ]
 
-"$runtime" logs "$name" | grep "SIGTERM application $app_pid (python3)"
-"$runtime" logs "$name" | awk '
+grep "SIGTERM application $app_pid (python3)" "$work/container.log"
+awk '
 	/SIGTERM application/ && !app { app = NR }
 	/SIGTERM session D-Bus/ && !bus { bus = NR }
 	END {
 		print "stop log order: application=" app ", session D-Bus=" bus
 		if (!app || !bus || app >= bus) exit 1
-	}'
+	}' "$work/container.log"
 echo "container clean stop: ${elapsed}s"
