@@ -259,6 +259,9 @@ pkgs.testers.nixosTest {
     assert_rejected_home(foreignHome, "${unsafeHomes}/vfat.img")
     assert_rejected_home(wrongLabelHome, "${unsafeHomes}/wrong-label.img")
 
+    # The driver starts QEMU with -no-reboot unless told otherwise; the persistence check below
+    # reboots this node.
+    spike.start(allow_reboot=True)
     spike.wait_for_unit("windbreak-seed.service")
     spike.wait_for_unit("windbreak-identity.service")
     spike.wait_for_unit("windbreak-home.service")
