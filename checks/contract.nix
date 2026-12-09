@@ -80,15 +80,13 @@ let
       pkgs.dosfstools
       pkgs.e2fsprogs
     ];
-    outputs = [
-      "vfat"
-      "wrongLabel"
-    ];
   } ''
-    dd if=/dev/zero of=$vfat bs=1M count=16 status=none
-    mkfs.vfat -F 16 -n FOREIGN $vfat
-    dd if=/dev/zero of=$wrongLabel bs=1M count=16 status=none
-    mkfs.ext4 -q -F -L not-windbreak $wrongLabel
+    # One "out" directory: stdenv's setup needs an output named out (or dev).
+    mkdir $out
+    dd if=/dev/zero of=$out/vfat.img bs=1M count=16 status=none
+    mkfs.vfat -F 16 -n FOREIGN $out/vfat.img
+    dd if=/dev/zero of=$out/wrong-label.img bs=1M count=16 status=none
+    mkfs.ext4 -q -F -L not-windbreak $out/wrong-label.img
   '';
 
   spikeNode = {
@@ -224,8 +222,8 @@ pkgs.testers.nixosTest {
     lateDevices.succeed(f"test $(blkid -o value -s LABEL {virtio_home}) = windbreak-home")
     lateDevices.succeed("findmnt -n -o FSTYPE /home/user | grep -qx ext4")
 
-    assert_rejected_home(foreignHome, "${unsafeHomes.vfat}")
-    assert_rejected_home(wrongLabelHome, "${unsafeHomes.wrongLabel}")
+    assert_rejected_home(foreignHome, "${unsafeHomes}/vfat.img")
+    assert_rejected_home(wrongLabelHome, "${unsafeHomes}/wrong-label.img")
 
     spike.wait_for_unit("windbreak-seed.service")
     spike.wait_for_unit("windbreak-identity.service")
