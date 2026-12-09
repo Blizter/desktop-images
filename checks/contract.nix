@@ -71,6 +71,10 @@ let
     genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
   '';
 
+  emptyHome = pkgs.runCommand "windbreak-spike-empty-home" { } ''
+    dd if=/dev/zero of=$out bs=1M count=16 status=none
+  '';
+
   spikeNode = {
     imports = with self.nixosModules; [
       appliance
@@ -79,6 +83,7 @@ let
       ../profiles/spike.nix
     ];
     virtualisation.graphics = false;
+    virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
   };
 in
 pkgs.testers.nixosTest {
@@ -92,29 +97,71 @@ pkgs.testers.nixosTest {
     };
     noDisc = {
       imports = [ spikeNode ];
+      windbreak.session.homeRequired = false;
     };
     invalidDisc = {
       imports = [ spikeNode ];
       virtualisation.qemu.options = [ "-cdrom ${invalidSeed}/seed.iso" ];
     };
+    lateDevices = {
+      imports = [ spikeNode ];
+    };
   };
 
   testScript = ''
     from datetime import timedelta
+    import shutil
 
-    noDisc.wait_for_unit("multi-user.target")
+    # No disc is an explicit successful outcome; this test profile permits no home.
+    noDisc.wait_for_unit("windbreak-seed.service")
+    noDisc.wait_for_unit("windbreak-home.service")
+    noDisc.succeed("test $(systemctl show -p Result --value windbreak-seed.service) = success")
+    noDisc.succeed("test $(systemctl show -p Result --value windbreak-home.service) = success")
+    noDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q 'no settings disc'")
+    noDisc.succeed("journalctl -b -u windbreak-home.service | grep -q 'this profile permits'")
+    noDisc.succeed("test ! -e /etc/windbreak/session.env")
     noDisc.succeed("test $(id -u user) = 1000")
     noDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
 
-    # A malformed disc fails visibly without starting the desktop or stopping the VM.
-    invalidDisc.wait_for_unit("multi-user.target")
-    invalidDisc.succeed("systemctl is-failed windbreak-seed.service")
+    # A malformed disc and a missing required home fail visibly without stopping the VM.
+    invalidDisc.wait_until_succeeds("test $(systemctl show -p ActiveState --value windbreak-seed.service) = failed")
+    invalidDisc.wait_until_succeeds("test $(systemctl show -p ActiveState --value windbreak-home.service) = failed")
+    invalidDisc.succeed("test $(systemctl show -p Result --value windbreak-seed.service) = exit-code")
     invalidDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
     invalidDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q 'windbreak-seed:'")
+    invalidDisc.succeed("journalctl -b -u windbreak-home.service | grep -q 'required home disk'")
     invalidDisc.succeed("systemctl is-active multi-user.target")
+
+    # Hotplug both devices only after their readers are waiting. The old path
+    # conditions skipped the seed immediately and made this sequence impossible.
+    lateDevices.wait_until_succeeds(
+        "test $(systemctl show -p ActiveState --value windbreak-seed.service) = activating",
+        timeout=timedelta(seconds=60),
+    )
+    lateDevices.send_monitor_command(
+        "drive_add 0 id=seed,if=none,file=${seed}/seed.iso,format=raw,readonly=on"
+    )
+    lateDevices.send_monitor_command("device_add ide-cd,id=seed-cd,drive=seed")
+    lateDevices.wait_for_unit("windbreak-seed.service")
+    lateDevices.wait_until_succeeds(
+        "test $(systemctl show -p ActiveState --value windbreak-home.service) = activating",
+        timeout=timedelta(seconds=60),
+    )
+    home_image = lateDevices.state_dir / "home.raw"
+    shutil.copyfile("${emptyHome}", home_image)
+    lateDevices.send_monitor_command(
+        f"drive_add 0 id=home,if=none,file={home_image},format=raw"
+    )
+    lateDevices.send_monitor_command("device_add virtio-blk-pci,id=home-disk,drive=home")
+    lateDevices.wait_for_unit("windbreak-home.service")
+    lateDevices.wait_for_unit("windbreak-desktop.service")
+    lateDevices.succeed("test -f /etc/windbreak/session.env")
+    lateDevices.succeed("test $(blkid -o value -s LABEL /dev/vdb) = windbreak-home")
+    lateDevices.succeed("findmnt -n -o FSTYPE /home/user | grep -qx ext4")
 
     spike.wait_for_unit("windbreak-seed.service")
     spike.wait_for_unit("windbreak-identity.service")
+    spike.wait_for_unit("windbreak-home.service")
     spike.wait_for_unit("windbreak-desktop.service")
     spike.wait_until_succeeds("hostname | grep -qx spike")
 

@@ -49,8 +49,9 @@ explicitly.
 ## NixOS build (work in progress)
 
 The W0 NixOS spike is beside the existing Dockerfile/mkosi path; it does not replace or change it.
-It has no desktop, Kyber, Xfce, CI, or release publishing yet. **No NixOS image has been built or
-booted yet.** The flake pins `nixos-26.11` and exports:
+It has no desktop, Kyber, Xfce, CI, or release publishing yet. The first Linux builder run produced
+the spike qcow2 and metadata; no NixOS image has booted on a hypervisor yet. The flake pins
+`nixos-26.11` and exports:
 
 - `nixosModules.{appliance, session, image-incus-vm}`;
 - `nixosConfigurations.{spike, nix-builder}`;
@@ -67,8 +68,12 @@ with base64 content, owner `root:user`, and modes. It writes networkd configurat
 accepts at most six entries of at most 64 KiB each.
 If a real Incus boot shows that this disc contract differs, the design's fallback is a cloud-init
 module, not an operator change. `windbreak-identity` validates the seeded passwd/group lines and
-runs `systemd-sysusers` for uid/gid 1000, defaulting to `user` without a disc. The home script only
-formats a blank whole disk; an existing filesystem must be ext4 labelled `windbreak-home`.
+runs `systemd-sysusers` for uid/gid 1000, defaulting to `user` without a disc. Seed and home wait up
+to `windbreak.session.deviceTimeout` (30 seconds by default) for udev to initialize their devices.
+No settings disc is a logged, successful seed result and leaves the desktop disabled. The operator's
+second virtio disk is `/dev/vdb`; the home script only formats that blank whole disk, and an existing
+filesystem must be ext4 labelled `windbreak-home`. A missing home is fatal by default, never a silent
+fallback to the system disk; `windbreak.session.homeRequired = false` is only for disc-contract tests.
 
 Evaluate without a Linux builder:
 
@@ -91,6 +96,14 @@ labelled `nix`. The bootstrap copies and verifies the running closure on the lat
 the init path and `/run/current-system`, both of which live in its store. Nix substitutes only from
 `cache.nixos.org` with its pinned public key; SSH and all inbound firewall ports stay closed.
 
+The first run at `6551b04` built `desktop-spike-vm.qcow2` (463,536,128 bytes) and its metadata
+(328 bytes), but the contract test exposed three defects. This profile's udev rule changed systemd's
+normal `/dev/kvm` mode from 0666 to 0660, locking `nixbld*` out and making QEMU fall back to TCG.
+The seed's one-shot label condition ran before the CD-ROM was probed, and home discovery could
+silently use the root disk before the second disk appeared. Rebuild and reboot the builder from
+this branch before rerunning the test. Its KVM rule is back at 0666; both readers now wait for udev,
+and the test forces KVM and hotplugs both devices after their readers start waiting.
+
 ```sh
 incus start node2:nix-builder
 incus exec node2:nix-builder -- test -c /dev/kvm
@@ -99,10 +112,17 @@ incus exec node2:nix-builder -- nix --extra-experimental-features 'nix-command f
 # Inside nix-builder, in /root/src/desktop-images:
 git clone https://github.com/Blizter/desktop-images.git /root/src/desktop-images
 cd /root/src/desktop-images
-git switch feat/nixos-w0
+git switch fix/nixos-w0-first-run
+nixos-rebuild switch --flake .#nix-builder
+reboot
+
+# After the reboot, in the same checkout: mode must be 666, not 660.
+stat -c %a /dev/kvm
 /usr/bin/time -p nix build .#spike-vm --no-link --print-out-paths  # cold build: record it
 OUT=$(nix build .#spike-vm --no-link --print-out-paths)             # warm build: record it
-nix build .#checks.x86_64-linux.spike-contract
+set -o pipefail
+nix build .#checks.x86_64-linux.spike-contract --print-build-logs 2>&1 | tee /var/tmp/w0-contract.log
+! grep -q 'falling back to tcg' /var/tmp/w0-contract.log
 DISK="$OUT/desktop-spike-vm.qcow2"
 META="$OUT/desktop-spike-vm-metadata.tar.xz"
 du -h "$DISK" "$META"
@@ -126,8 +146,9 @@ done | sort -u | grep -E '^(curl|wget|nc|ncat|socat|ssh|scp|sftp|busybox|sudo|ni
 
 The VM test asserts file contents/modes/owners, uid/gid 0 and 1000, static address/route/DNS, the
 read-only desktop namespace, both placeholder answers and certificate trust, external listeners,
-home persistence across reboot, no-disc behaviour, and power-off within 90 seconds after the
-placeholder dies. Record cold/warm build times, compressed and installed sizes, and create-to-agent
+home persistence across reboot, no-disc behaviour, invalid-disc and missing-home failures, late
+CD-ROM and home hotplug, and power-off within 90 seconds after the placeholder dies. Record
+cold/warm build times, compressed and installed sizes, and create-to-agent
 boot time. Measure the Debian image's boot time the same day for comparison.
 
 First Linux run: check whether the contract-test node boots through BIOS. If it does, the image
@@ -182,7 +203,9 @@ W0 still needs these boot answers:
   `meta-data`, and `network-config`.
 - **sysusers uid 1000:** `nix build .#checks.x86_64-linux.spike-contract` checks `getent`; the node3
   serial report also prints uid/gid 0 and 1000.
-- **Nested KVM:** `incus exec node2:nix-builder -- ls -l /dev/kvm`, then run the same VM test.
+- **Nested KVM:** after rebuilding and rebooting the builder, `stat -c %a /dev/kvm` must print `666`;
+  the contract log must contain no `falling back to tcg`. The test forces KVM, so inaccessible KVM
+  now fails the run instead of silently slowing every node.
 
 No Nix CI workflow is added yet. The later `.github/workflows/nix.yml` will run secret/prek/eval
 checks on a hosted runner; build, `nixosTest`, real-qcow2 boot, and closure/SBOM scans on the

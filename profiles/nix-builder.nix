@@ -59,11 +59,19 @@ in
     home = "/home/builder";
     createHome = true;
   };
+  # systemd's 50-udev-default.rules defaults KVM to 0666. Sandboxed builds
+  # run as nixbld users, which deliberately have no supplementary groups.
   services.udev.extraRules = ''
-    KERNEL=="kvm", GROUP="kvm", MODE="0660"
+    KERNEL=="kvm", GROUP="kvm", MODE="0666"
   '';
 
   assertions = [
+    {
+      assertion =
+        lib.hasInfix ''KERNEL=="kvm", GROUP="kvm", MODE="0666"'' config.services.udev.extraRules
+        && !lib.hasInfix ''KERNEL=="kvm", GROUP="kvm", MODE="0660"'' config.services.udev.extraRules;
+      message = "Sandboxed nixbld users require world-accessible /dev/kvm for VM tests.";
+    }
     {
       assertion =
         config.fileSystems."/".device == "/dev/disk/by-label/nixos"

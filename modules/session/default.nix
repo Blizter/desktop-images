@@ -15,25 +15,47 @@ let
         --replace-fail '#!/usr/bin/env python3' '#!${python}/bin/python3'
     done
   '';
+  seed = pkgs.writeShellScript "windbreak-seed-wait" ''
+    device=/dev/disk/by-label/cidata
+    if ! ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$device"; then
+      if [ -e "$device" ]; then
+        echo "windbreak-seed: settings disc did not become ready within ${toString cfg.deviceTimeout}s" >&2
+        exit 1
+      fi
+      echo "windbreak-seed: no settings disc after ${toString cfg.deviceTimeout}s; desktop remains disabled" >&2
+      exit 0
+    fi
+    exec ${package}/bin/windbreak-seed
+  '';
   home = pkgs.writeShellScriptBin "windbreak-home" ''
     set -eu
     label=windbreak-home
-    system=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
-    for name in $(lsblk -dn -o NAME,TYPE | awk '$2 == "disk" { print $1 }'); do
-      dev=/dev/$name
-      [ "$name" = "$system" ] && continue
-      [ "$(lsblk -n -o NAME "$dev" | wc -l)" -eq 1 ] || continue
-      type=$(blkid -o value -s TYPE "$dev" || true)
-      if [ -z "$type" ]; then
-        mkfs.ext4 -q -L "$label" "$dev"
-      elif [ "$type" != ext4 ] || [ "$(blkid -o value -s LABEL "$dev")" != "$label" ]; then
-        continue
+    dev=/dev/vdb
+    if ! ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$dev"; then
+      if [ -b "$dev" ]; then
+        echo "windbreak-home: $dev did not become ready within ${toString cfg.deviceTimeout}s" >&2
+        exit 1
       fi
-      mount -o nosuid,nodev "$dev" /home/user
-      chown 1000:1000 /home/user
-      exit 0
-    done
-    echo "windbreak-home: no home disk, /home/user is on the system disk" >&2
+      ${if cfg.homeRequired then ''
+        echo "windbreak-home: required home disk $dev did not appear within ${toString cfg.deviceTimeout}s" >&2
+        exit 1
+      '' else ''
+        echo "windbreak-home: no home disk after ${toString cfg.deviceTimeout}s; this profile permits /home/user on the system disk" >&2
+        exit 0
+      ''}
+    fi
+    system=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+    [ "$dev" != "/dev/$system" ] || { echo "windbreak-home: $dev is the system disk" >&2; exit 1; }
+    [ "$(lsblk -n -o NAME "$dev" | wc -l)" -eq 1 ] || { echo "windbreak-home: $dev must be a whole disk" >&2; exit 1; }
+    type=$(blkid -o value -s TYPE "$dev" || true)
+    if [ -z "$type" ]; then
+      mkfs.ext4 -q -L "$label" "$dev"
+    elif [ "$type" != ext4 ] || [ "$(blkid -o value -s LABEL "$dev")" != "$label" ]; then
+      echo "windbreak-home: $dev is not blank or ext4 labelled $label" >&2
+      exit 1
+    fi
+    mount -o nosuid,nodev "$dev" /home/user
+    chown 1000:1000 /home/user
   '';
 in
 {
@@ -49,6 +71,16 @@ in
       type = lib.types.enum [ "native" ];
       default = "native";
       description = "The NoCloud settings reader (cloud-init is the documented fallback).";
+    };
+    deviceTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 30;
+      description = "Seconds to wait for the settings disc and second disk, which appear within seconds under KVM.";
+    };
+    homeRequired = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Fail instead of using the system disk when the operator's second disk is absent.";
     };
     stopBudget = lib.mkOption {
       type = lib.types.int;
@@ -68,9 +100,11 @@ in
     ];
 
     systemd.services.windbreak-seed = {
-      description = "Read windbreak's NoCloud settings";
-      unitConfig.ConditionPathExists = "/dev/disk/by-label/cidata";
-      after = [ "local-fs.target" ];
+      description = "Wait for and read windbreak's NoCloud settings";
+      after = [
+        "local-fs.target"
+        "systemd-udevd.service"
+      ];
       before = [
         "systemd-networkd.service"
         "windbreak-identity.service"
@@ -80,12 +114,13 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${package}/bin/windbreak-seed";
+        ExecStart = seed;
         Environment = "PATH=${lib.makeBinPath [ pkgs.util-linux ]}";
         ProtectSystem = "strict";
         ReadWritePaths = seedReadWritePaths;
         StandardOutput = "journal+console";
         StandardError = "journal+console";
+        TimeoutStartSec = cfg.deviceTimeout + 30;
         PrivateTmp = true;
         NoNewPrivileges = true;
       };
@@ -105,9 +140,10 @@ in
     };
 
     systemd.services.windbreak-home = {
-      description = "Format once and mount the windbreak home disk";
+      description = "Wait for, format once, and mount the windbreak home disk";
       after = [
         "local-fs.target"
+        "systemd-udevd.service"
         "windbreak-identity.service"
       ];
       before = [ "windbreak-desktop.service" ];
@@ -121,9 +157,11 @@ in
         Environment = "PATH=${lib.makeBinPath [
           pkgs.coreutils
           pkgs.e2fsprogs
-          pkgs.gawk
           pkgs.util-linux
         ]}";
+        StandardOutput = "journal+console";
+        StandardError = "journal+console";
+        TimeoutStartSec = cfg.deviceTimeout + 30;
         TimeoutStopSec = "15s";
       };
     };
@@ -170,6 +208,23 @@ in
       {
         assertion = config.systemd.services.windbreak-seed.serviceConfig.StandardError == "journal+console";
         message = "Seed failures must reach the serial console.";
+      }
+      {
+        assertion =
+          !(config.systemd.services.windbreak-seed.unitConfig ? ConditionPathExists)
+          && lib.elem "systemd-udevd.service" config.systemd.services.windbreak-seed.after
+          && lib.elem "systemd-udevd.service" config.systemd.services.windbreak-home.after;
+        message = "Seed and home must wait for udev devices instead of racing a path condition.";
+      }
+      {
+        assertion =
+          config.systemd.services.windbreak-seed.serviceConfig.TimeoutStartSec > cfg.deviceTimeout
+          && config.systemd.services.windbreak-home.serviceConfig.TimeoutStartSec > cfg.deviceTimeout;
+        message = "The service timeouts must leave room for work after the device waits.";
+      }
+      {
+        assertion = config.systemd.services.windbreak-home.serviceConfig.StandardError == "journal+console";
+        message = "Home disk failures must reach the serial console.";
       }
       {
         assertion = lib.elem "windbreak-seed.service" config.systemd.services.windbreak-desktop.requires;
