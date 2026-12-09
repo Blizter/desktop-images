@@ -70,10 +70,14 @@ If a real Incus boot shows that this disc contract differs, the design's fallbac
 module, not an operator change. `windbreak-identity` validates the seeded passwd/group lines and
 runs `systemd-sysusers` for uid/gid 1000, defaulting to `user` without a disc. Seed and home wait up
 to `windbreak.session.deviceTimeout` (30 seconds by default) for udev to initialize their devices.
-No settings disc is a logged, successful seed result and leaves the desktop disabled. The operator's
-second virtio disk is `/dev/vdb`; the home script only formats that blank whole disk, and an existing
-filesystem must be ext4 labelled `windbreak-home`. A missing home is fatal by default, never a silent
-fallback to the system disk; `windbreak.session.homeRequired = false` is only for disc-contract tests.
+No settings disc is a logged, successful seed result and leaves the desktop disabled. The operator
+names the home device `home`, so Incus gives it serial `incus_home`; `windbreak.session.homeDeviceName`
+controls that name. The home script accepts both
+`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_home` and
+`/dev/disk/by-id/virtio-incus_home` (virtio-blk truncates longer serials to 20 characters). It only
+formats that blank whole disk; an existing filesystem must be ext4 labelled `windbreak-home`.
+A missing home is fatal by default, never a silent fallback to the system disk;
+`windbreak.session.homeRequired = false` is only for disc-contract tests.
 
 Evaluate without a Linux builder:
 
@@ -102,7 +106,8 @@ normal `/dev/kvm` mode from 0666 to 0660, locking `nixbld*` out and making QEMU 
 The seed's one-shot label condition ran before the CD-ROM was probed, and home discovery could
 silently use the root disk before the second disk appeared. Rebuild and reboot the builder from
 this branch before rerunning the test. Its KVM rule is back at 0666; both readers now wait for udev,
-and the test forces KVM and hotplugs both devices after their readers start waiting.
+and the test forces KVM and hotplugs both devices after their readers start waiting. The residual is
+intentional: any build can open KVM inside this single-purpose builder VM.
 
 ```sh
 incus start node2:nix-builder
@@ -147,7 +152,8 @@ done | sort -u | grep -E '^(curl|wget|nc|ncat|socat|ssh|scp|sftp|busybox|sudo|ni
 The VM test asserts file contents/modes/owners, uid/gid 0 and 1000, static address/route/DNS, the
 read-only desktop namespace, both placeholder answers and certificate trust, external listeners,
 home persistence across reboot, no-disc behaviour, invalid-disc and missing-home failures, late
-CD-ROM and home hotplug, and power-off within 90 seconds after the placeholder dies. Record
+CD-ROM and home hotplug on both disk buses, foreign-filesystem and wrong-label rejection with
+unchanged disk checksums, and power-off within 90 seconds after the placeholder dies. Record
 cold/warm build times, compressed and installed sizes, and create-to-agent
 boot time. Measure the Debian image's boot time the same day for comparison.
 

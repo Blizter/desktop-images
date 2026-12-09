@@ -7,6 +7,12 @@ let
     "/run/systemd/network"
   ];
   python = pkgs.python3.withPackages (pythonPackages: [ pythonPackages.pyyaml ]);
+  homeSerial = "incus_${cfg.homeDeviceName}";
+  # Virtio-blk exposes at most 20 serial bytes to the guest.
+  homeDevicePaths = [
+    "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_${homeSerial}"
+    "/dev/disk/by-id/virtio-${lib.substring 0 20 homeSerial}"
+  ];
   package = pkgs.runCommand "windbreak-session-w0" { } ''
     mkdir -p $out/bin
     for program in windbreak-seed windbreak-identity windbreak-spike; do
@@ -19,31 +25,68 @@ let
     device=/dev/disk/by-label/cidata
     if ! ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$device"; then
       if [ -e "$device" ]; then
-        echo "windbreak-seed: settings disc did not become ready within ${toString cfg.deviceTimeout}s" >&2
-        exit 1
+        if ! ${config.systemd.package}/bin/udevadm wait --timeout=2 "$device"; then
+          echo "windbreak-seed: settings disc did not become ready within ${toString cfg.deviceTimeout}s" >&2
+          exit 1
+        fi
+      else
+        echo "windbreak-seed: no settings disc after ${toString cfg.deviceTimeout}s; desktop remains disabled" >&2
+        exit 0
       fi
-      echo "windbreak-seed: no settings disc after ${toString cfg.deviceTimeout}s; desktop remains disabled" >&2
-      exit 0
     fi
     exec ${package}/bin/windbreak-seed
   '';
   home = pkgs.writeShellScriptBin "windbreak-home" ''
     set -eu
     label=windbreak-home
-    dev=/dev/vdb
-    if ! ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$dev"; then
-      if [ -b "$dev" ]; then
-        echo "windbreak-home: $dev did not become ready within ${toString cfg.deviceTimeout}s" >&2
+    scsi=${builtins.elemAt homeDevicePaths 0}
+    virtio=${builtins.elemAt homeDevicePaths 1}
+    # Only one bus link exists; wait concurrently to avoid a second timeout.
+    ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$scsi" &
+    scsi_pid=$!
+    ${config.systemd.package}/bin/udevadm wait --timeout=${toString cfg.deviceTimeout} "$virtio" &
+    virtio_pid=$!
+    dev=
+    while [ -z "$dev" ]; do
+      if wait -n; then
+        for candidate in "$scsi" "$virtio"; do
+          if [ -b "$candidate" ]; then
+            dev=$candidate
+            break
+          fi
+        done
+        if [ -n "$dev" ]; then
+          break
+        fi
+      fi
+      if ! kill -0 "$scsi_pid" 2>/dev/null && ! kill -0 "$virtio_pid" 2>/dev/null; then
+        break
+      fi
+    done
+    kill "$scsi_pid" "$virtio_pid" 2>/dev/null || true
+    wait "$scsi_pid" "$virtio_pid" 2>/dev/null || true
+    if [ -z "$dev" ]; then
+      for candidate in "$scsi" "$virtio"; do
+        if [ -b "$candidate" ] && ${config.systemd.package}/bin/udevadm wait --timeout=2 "$candidate"; then
+          dev=$candidate
+          break
+        fi
+      done
+    fi
+    if [ -z "$dev" ]; then
+      if [ -e "$scsi" ] || [ -e "$virtio" ]; then
+        echo "windbreak-home: home disk did not become ready within ${toString cfg.deviceTimeout}s" >&2
         exit 1
       fi
       ${if cfg.homeRequired then ''
-        echo "windbreak-home: required home disk $dev did not appear within ${toString cfg.deviceTimeout}s" >&2
+        echo "windbreak-home: required home disk with serial ${homeSerial} did not appear within ${toString cfg.deviceTimeout}s" >&2
         exit 1
       '' else ''
         echo "windbreak-home: no home disk after ${toString cfg.deviceTimeout}s; this profile permits /home/user on the system disk" >&2
         exit 0
       ''}
     fi
+    dev=$(readlink -f "$dev")
     system=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
     [ "$dev" != "/dev/$system" ] || { echo "windbreak-home: $dev is the system disk" >&2; exit 1; }
     [ "$(lsblk -n -o NAME "$dev" | wc -l)" -eq 1 ] || { echo "windbreak-home: $dev must be a whole disk" >&2; exit 1; }
@@ -76,6 +119,11 @@ in
       type = lib.types.ints.positive;
       default = 30;
       description = "Seconds to wait for the settings disc and second disk, which appear within seconds under KVM.";
+    };
+    homeDeviceName = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9_.-]+";
+      default = "home";
+      description = "Incus device name for the home volume; its serial is incus_<name>.";
     };
     homeRequired = lib.mkOption {
       type = lib.types.bool;
