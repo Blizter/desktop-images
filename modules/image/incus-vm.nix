@@ -96,6 +96,15 @@ in
     ];
     boot.growPartition = false;
 
+    assertions = [
+      {
+        assertion = lib.all
+          (module: lib.elem module config.boot.initrd.availableKernelModules)
+          [ "virtio_scsi" "sd_mod" "sr_mod" ];
+        message = "The Incus image must boot virtio-scsi disks and probe SCSI CD-ROM media.";
+      }
+    ];
+
     fileSystems = {
       "/" = {
         device = "/dev/disk/by-label/nixos";

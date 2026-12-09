@@ -1,5 +1,6 @@
 import base64
 import importlib.machinery
+import io
 import json
 import os
 from pathlib import Path
@@ -87,6 +88,18 @@ class UserDataTests(unittest.TestCase):
         for entries in cases:
             with self.subTest(count=len(entries)), self.assertRaises(ValueError):
                 seed.parse_user_data("#cloud-config\n" + json.dumps({"write_files": entries}))
+
+
+class CommandTests(unittest.TestCase):
+    def test_expected_failure_is_one_clean_line(self):
+        with (
+            mock.patch.object(seed, "main", side_effect=ValueError("windbreak-seed: bad\nreason")),
+            mock.patch.object(sys, "stderr", new=io.StringIO()) as stderr,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            seed.run()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(stderr.getvalue(), "windbreak-seed: bad reason\n")
 
 
 class NetworkTests(unittest.TestCase):

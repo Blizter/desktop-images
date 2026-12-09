@@ -71,6 +71,24 @@ let
     genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
   '';
 
+  emptyHome = pkgs.runCommand "windbreak-spike-empty-home" { } ''
+    dd if=/dev/zero of=$out bs=1M count=16 status=none
+  '';
+
+  unsafeHomes = pkgs.runCommand "windbreak-spike-unsafe-homes" {
+    nativeBuildInputs = [
+      pkgs.dosfstools
+      pkgs.e2fsprogs
+    ];
+  } ''
+    # One "out" directory: stdenv's setup needs an output named out (or dev).
+    mkdir $out
+    dd if=/dev/zero of=$out/vfat.img bs=1M count=16 status=none
+    mkfs.vfat -F 16 -n FOREIGN $out/vfat.img
+    dd if=/dev/zero of=$out/wrong-label.img bs=1M count=16 status=none
+    mkfs.ext4 -q -F -L not-windbreak $out/wrong-label.img
+  '';
+
   spikeNode = {
     imports = with self.nixosModules; [
       appliance
@@ -79,7 +97,9 @@ let
       ../profiles/spike.nix
     ];
     virtualisation.graphics = false;
+    virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
   };
+  virtioScsiController = "-device virtio-scsi-pci,id=scsi0";
 in
 pkgs.testers.nixosTest {
   name = "windbreak-spike-contract";
@@ -87,34 +107,161 @@ pkgs.testers.nixosTest {
   nodes = {
     spike = {
       imports = [ spikeNode ];
-      virtualisation.emptyDiskImages = [ 1024 ];
-      virtualisation.qemu.options = [ "-cdrom ${seed}/seed.iso" ];
+      virtualisation.qemu.options = [
+        virtioScsiController
+        # The overlay survives the guest's Ctrl+Alt+Delete reboot; the store source stays unchanged.
+        "-drive file=${emptyHome},if=none,id=home,format=raw,snapshot=on"
+        "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
+        "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+        "-device scsi-cd,drive=seed,bus=scsi0.0"
+      ];
+    };
+    virtioBlk = {
+      imports = [ spikeNode ];
+      virtualisation.qemu.options = [
+        "-drive file=${emptyHome},if=none,id=home,format=raw,snapshot=on"
+        "-device virtio-blk-pci,drive=home,serial=incus_home"
+        "-cdrom ${seed}/seed.iso"
+      ];
     };
     noDisc = {
       imports = [ spikeNode ];
+      windbreak.session.homeRequired = false;
     };
     invalidDisc = {
       imports = [ spikeNode ];
       virtualisation.qemu.options = [ "-cdrom ${invalidSeed}/seed.iso" ];
     };
+    lateDevices = {
+      imports = [ spikeNode ];
+      windbreak.session.deviceTimeout = 120;
+      virtualisation.qemu.options = [ virtioScsiController ];
+    };
+    foreignHome = {
+      imports = [ spikeNode ];
+      virtualisation.qemu.options = [
+        virtioScsiController
+        "-cdrom ${seed}/seed.iso"
+      ];
+    };
+    wrongLabelHome = {
+      imports = [ spikeNode ];
+      virtualisation.qemu.options = [
+        virtioScsiController
+        "-cdrom ${seed}/seed.iso"
+      ];
+    };
   };
 
   testScript = ''
     from datetime import timedelta
+    import shutil
 
-    noDisc.wait_for_unit("multi-user.target")
+    scsi_home = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_incus_home"
+    virtio_home = "/dev/disk/by-id/virtio-incus_home"
+
+
+    def monitor(machine, command):
+        reply = machine.send_monitor_command(command)
+        print(reply)
+        assert "Error" not in reply and "could not" not in reply, reply
+
+
+    def assert_rejected_home(machine, source):
+        machine.wait_for_unit("windbreak-seed.service")
+        machine.wait_until_succeeds(
+            "test $(systemctl show -p ActiveState --value windbreak-home.service) = failed"
+        )
+        home_image = machine.state_dir / "home.raw"
+        shutil.copyfile(source, home_image)
+        monitor(
+            machine,
+            f"drive_add 0 id=home,if=none,file={home_image},format=raw",
+        )
+        monitor(
+            machine,
+            "device_add scsi-hd,id=home-disk,drive=home,serial=incus_home,bus=scsi0.0",
+        )
+        machine.wait_until_succeeds(f"test -b {scsi_home}")
+        before = machine.succeed(f"sha256sum {scsi_home}")
+        machine.succeed("systemctl reset-failed windbreak-home.service")
+        machine.fail("systemctl start windbreak-home.service")
+        after = machine.succeed(f"sha256sum {scsi_home}")
+        assert before == after
+        machine.succeed(
+            "journalctl -b -u windbreak-home.service | grep -q 'not blank or ext4 labelled'"
+        )
+        machine.succeed(
+            "test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive"
+        )
+
+
+    # No disc is an explicit successful outcome; this test profile permits no home.
+    noDisc.wait_for_unit("windbreak-seed.service")
+    noDisc.wait_for_unit("windbreak-home.service")
+    noDisc.succeed("test $(systemctl show -p Result --value windbreak-seed.service) = success")
+    noDisc.succeed("test $(systemctl show -p Result --value windbreak-home.service) = success")
+    noDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q 'no settings disc'")
+    noDisc.succeed("journalctl -b -u windbreak-home.service | grep -q 'this profile permits'")
+    noDisc.succeed("test ! -e /etc/windbreak/session.env")
     noDisc.succeed("test $(id -u user) = 1000")
     noDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
 
-    # A malformed disc fails visibly without starting the desktop or stopping the VM.
-    invalidDisc.wait_for_unit("multi-user.target")
-    invalidDisc.succeed("systemctl is-failed windbreak-seed.service")
+    # A malformed disc and a missing required home fail visibly without stopping the VM.
+    invalidDisc.wait_until_succeeds("test $(systemctl show -p ActiveState --value windbreak-seed.service) = failed")
+    invalidDisc.wait_until_succeeds("test $(systemctl show -p ActiveState --value windbreak-home.service) = failed")
+    invalidDisc.succeed("test $(systemctl show -p Result --value windbreak-seed.service) = exit-code")
     invalidDisc.succeed("test $(systemctl show -p ActiveState --value windbreak-desktop) = inactive")
     invalidDisc.succeed("journalctl -b -u windbreak-seed.service | grep -q 'windbreak-seed:'")
+    invalidDisc.fail("journalctl -b -u windbreak-seed.service | grep -q 'Traceback'")
+    invalidDisc.succeed("journalctl -b -u windbreak-home.service | grep -q 'required home disk'")
     invalidDisc.succeed("systemctl is-active multi-user.target")
+
+    # Hotplug both devices only after their readers are waiting. The old path
+    # conditions skipped the seed immediately and made this sequence impossible.
+    lateDevices.wait_until_succeeds(
+        "test $(systemctl show -p ActiveState --value windbreak-seed.service) = activating",
+        timeout=timedelta(seconds=60),
+    )
+    monitor(
+        lateDevices,
+        "drive_add 0 id=seed,if=none,file=${seed}/seed.iso,format=raw,readonly=on,media=cdrom",
+    )
+    monitor(lateDevices, "device_add scsi-cd,id=seed-cd,drive=seed,bus=scsi0.0")
+    lateDevices.wait_for_unit("windbreak-seed.service")
+    lateDevices.wait_until_succeeds(
+        "test $(systemctl show -p ActiveState --value windbreak-home.service) = activating",
+        timeout=timedelta(seconds=60),
+    )
+    home_image = lateDevices.state_dir / "home.raw"
+    shutil.copyfile("${emptyHome}", home_image)
+    monitor(
+        lateDevices,
+        f"drive_add 0 id=home,if=none,file={home_image},format=raw",
+    )
+    monitor(
+        lateDevices,
+        "device_add scsi-hd,id=home-disk,drive=home,serial=incus_home,bus=scsi0.0",
+    )
+    lateDevices.wait_for_unit("windbreak-home.service")
+    lateDevices.wait_for_unit("windbreak-desktop.service")
+    lateDevices.succeed("test -f /etc/windbreak/session.env")
+    lateDevices.succeed(f"test $(blkid -o value -s LABEL {scsi_home}) = windbreak-home")
+    lateDevices.succeed("findmnt -n -o FSTYPE /home/user | grep -qx ext4")
+
+    # The alternate bus is covered with its disk present at boot, not hotplugged.
+    virtioBlk.wait_for_unit("windbreak-seed.service")
+    virtioBlk.wait_for_unit("windbreak-home.service")
+    virtioBlk.wait_for_unit("windbreak-desktop.service")
+    virtioBlk.succeed(f"test $(blkid -o value -s LABEL {virtio_home}) = windbreak-home")
+    virtioBlk.succeed("findmnt -n -o FSTYPE /home/user | grep -qx ext4")
+
+    assert_rejected_home(foreignHome, "${unsafeHomes}/vfat.img")
+    assert_rejected_home(wrongLabelHome, "${unsafeHomes}/wrong-label.img")
 
     spike.wait_for_unit("windbreak-seed.service")
     spike.wait_for_unit("windbreak-identity.service")
+    spike.wait_for_unit("windbreak-home.service")
     spike.wait_for_unit("windbreak-desktop.service")
     spike.wait_until_succeeds("hostname | grep -qx spike")
 
@@ -134,7 +281,7 @@ pkgs.testers.nixosTest {
     spike.succeed("resolvectl status | grep -q '192.168.1.3'")
 
     # A blank whole disk is formatted once and mounted with the contract flags.
-    spike.succeed("test $(blkid -o value -s LABEL /dev/vdb) = windbreak-home")
+    spike.succeed(f"test $(blkid -o value -s LABEL {scsi_home}) = windbreak-home")
     spike.succeed("findmnt -n -o FSTYPE /home/user | grep -qx ext4")
     spike.succeed("findmnt -n -o OPTIONS /home/user | grep -q nosuid")
     spike.succeed("findmnt -n -o OPTIONS /home/user | grep -q nodev")
