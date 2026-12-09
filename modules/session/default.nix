@@ -142,6 +142,9 @@ in
     systemd.tmpfiles.rules = [
       "d /run/windbreak 0755 root root -"
       "d /run/windbreak/etc 0755 root root -"
+      # The seed unit's ReadWritePaths must exist before its mount namespace is set up; nothing
+      # else creates this one before systemd-networkd starts.
+      "d /run/systemd/network 0755 root root -"
       "L+ /etc/windbreak - - - - /run/windbreak/etc"
       "d /home/user 0755 root root -"
       "L+ /bin/bash - - - - ${pkgs.bashInteractive}/bin/bash"
@@ -152,7 +155,9 @@ in
       after = [
         "local-fs.target"
         "systemd-udevd.service"
+        "systemd-tmpfiles-setup.service"
       ];
+      requires = [ "systemd-tmpfiles-setup.service" ];
       before = [
         "systemd-networkd.service"
         "windbreak-identity.service"
