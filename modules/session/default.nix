@@ -5,6 +5,7 @@ let
   seedReadWritePaths = [
     "/run/windbreak"
     "/run/systemd/network"
+    "/run/kyber-tls" # the operator's TLS pair: /run/kyber-tls/tls.{crt,key}
   ];
   python = pkgs.python3.withPackages (pythonPackages: [ pythonPackages.pyyaml ]);
   homeSerial = "incus_${cfg.homeDeviceName}";
@@ -145,6 +146,7 @@ in
       # The seed unit's ReadWritePaths must exist before its mount namespace is set up; nothing
       # else creates this one before systemd-networkd starts.
       "d /run/systemd/network 0755 root root -"
+      "d /run/kyber-tls 0755 root root -"
       "L+ /etc/windbreak - - - - /run/windbreak/etc"
       "d /home/user 0755 root root -"
       "L+ /bin/bash - - - - ${pkgs.bashInteractive}/bin/bash"
