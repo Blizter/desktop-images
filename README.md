@@ -152,9 +152,9 @@ done | sort -u | grep -E '^(curl|wget|nc|ncat|socat|ssh|scp|sftp|busybox|sudo|ni
 The VM test asserts file contents/modes/owners, uid/gid 0 and 1000, static address/route/DNS, the
 read-only desktop namespace, both placeholder answers and certificate trust, external listeners,
 home persistence across reboot, no-disc behaviour, invalid-disc and missing-home failures, late
-CD-ROM and home hotplug on both disk buses, foreign-filesystem and wrong-label rejection with
-unchanged disk checksums, and power-off within 90 seconds after the placeholder dies. Record
-cold/warm build times, compressed and installed sizes, and create-to-agent
+CD-ROM and SCSI-home hotplug, boot-time SCSI and virtio-blk home paths, foreign-filesystem and
+wrong-label rejection with unchanged disk checksums, and power-off within 90 seconds after the
+placeholder dies. Record cold/warm build times, compressed and installed sizes, and create-to-agent
 boot time. Measure the Debian image's boot time the same day for comparison.
 
 First Linux run: check whether the contract-test node boots through BIOS. If it does, the image

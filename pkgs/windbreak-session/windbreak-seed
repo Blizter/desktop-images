@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import yaml
 
@@ -238,5 +239,16 @@ def main():
         subprocess.run(["umount", str(SEED_MOUNT)], check=True)
 
 
+def run():
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        message = " ".join(str(error).split())
+        if not message.startswith("windbreak-seed:"):
+            message = f"windbreak-seed: {message}"
+        print(message, file=sys.stderr)
+        raise SystemExit(1) from None
+
+
 if __name__ == "__main__":
-    main()
+    run()
