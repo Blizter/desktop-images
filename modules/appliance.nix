@@ -85,6 +85,12 @@
     networking.useNetworkd = true;
     systemd.network.enable = true;
     services.resolved.enable = true;
+    # No name-service listeners on the session network: without these, systemd-resolved answers
+    # LLMNR (5355) and mDNS (5353) on every interface.
+    services.resolved.settings.Resolve = {
+      LLMNR = "no";
+      MulticastDNS = "no";
+    };
     networking.firewall.allowedTCPPorts = [
       8443
       8444
