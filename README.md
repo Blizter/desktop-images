@@ -16,6 +16,10 @@ session's settings, account and keys arrive at start (in a pod from the session 
 VM through cloud-init). Both are configured for our lab, so they show its names (e.g.
 `work/element/config.json` names its Matrix server).
 
+The Plasma panel pins Dolphin, Firefox, Element, Nextcloud and VLC, in that order. The
+`windbreak-taskbar-order.js` update sets that list once in each home, replacing existing pins;
+afterwards the user can re-pin applications without the image applying the list again.
+
 ## VM disks
 
 `ghcr.io/blizter/desktop-work-vm`: the same desktop as a bootable VM disk (qcow2), for sessions
