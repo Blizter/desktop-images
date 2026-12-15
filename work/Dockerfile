@@ -275,7 +275,7 @@ RUN useradd --create-home --home-dir /home/user --uid 1000 --user-group --shell 
 COPY --chmod=755 work/start-desktop work/session-agent work/windbreak-keyring work/windbreak-session-end /usr/local/bin/
 # Plasma's defaults for a desktop with no password, no seat and no GPU (see the files).
 COPY work/xdg/ /etc/xdg/
-COPY work/plasma/windbreak-pin-apps.js /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/
+COPY work/plasma/windbreak-taskbar-order.js /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/
 # Element starts on the lab's Matrix server (no server to pick, no end-to-end encryption to set
 # up, no analytics, crash or debug-log reports, integration manager or map server, all Element's or
 # third parties' on the internet: the Exec line above passes this file). Firefox hands Element's sign-in back to it without

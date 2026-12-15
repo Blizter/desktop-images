@@ -75,6 +75,31 @@ server.serve_forever()
 PY
 server_pid=$!
 
+# The update names exactly the five installed applications, and no older append update remains.
+"$runtime" run --rm --entrypoint /usr/bin/python3 "$image" - <<'PY'
+import re
+from pathlib import Path
+
+updates = Path("/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates")
+script = (updates / "windbreak-taskbar-order.js").read_text()
+match = re.search(r"\bconst pins = \[(.*?)\];", script, re.DOTALL)
+assert match, "pins list not found"
+launchers = re.findall(r'"([^"]+)"', match.group(1))
+expected = [
+    "applications:org.kde.dolphin.desktop",
+    "applications:firefox-esr.desktop",
+    "applications:element-desktop.desktop",
+    "applications:com.nextcloud.desktopclient.nextcloud.desktop",
+    "applications:vlc.desktop",
+]
+assert launchers == expected, launchers
+assert not (updates / "windbreak-pin-apps.js").exists()
+for launcher in launchers:
+    desktop = Path("/usr/share/applications") / launcher.removeprefix("applications:")
+    assert desktop.is_file(), desktop
+print("taskbar launchers:", ", ".join(launchers))
+PY
+
 # Every external command used by stop_desktop must exist in the work image.
 # shellcheck disable=SC2016 # the loop runs inside the container
 "$runtime" run --rm --entrypoint /bin/bash "$image" -c \
