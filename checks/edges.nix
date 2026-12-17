@@ -157,10 +157,10 @@ let
       start_all()
       for machine in [notls, noidp]:
           machine.wait_for_unit("windbreak-seed.service")
-      for machine, needle in [(notls, "cannot read"), (noidp, "JWKS")]:
+      for machine, needle in [(notls, "cannot read"), (noidp, "Failed to fetch OpenID configuration")]:
           seen, took = watch_until_off(machine, 150)
           if seen:
-              print(f"{machine.name}: end of the VM after {took:.1f} s; the lines that say why:\n" + "\n".join(l for l in seen["journal"].splitlines() if re.search("windbreak-kyber|JWKS|nvalid|exited|the session is down|cannot|stopp", l)))
+              print(f"{machine.name}: end of the VM after {took:.1f} s; the lines that say why:\n" + "\n".join(l for l in seen["journal"].splitlines() if re.search("windbreak-kyber|OpenID|nvalid|exited|the session is down|cannot|stopp", l)))
           else:
               print(f"{machine.name}: the VM was still up after {took:.1f} s")
           check(f"{machine.name}: the VM powers off by itself", seen is not None, f"{took:.1f}")
