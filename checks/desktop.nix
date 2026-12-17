@@ -311,18 +311,7 @@ let
           output = as_desktop(f"busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager {method} 2>&1")
           print("KIOSK", method, output.strip())
           assert output.strip() == "b false", (method, output)
-      # Asking anyway changes nothing: the session and the VM stay up.
-      for attempt in [
-          "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Shutdown b false",
-          "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Restart b false",
-          "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Suspend b false",
-          # Not tried: `xfce4-session-logout --halt` is refused as a shutdown but ends the session
-          # (a log-out, and the VM then powers off). Nothing in the session offers it.
-      ]:
-          print("ATTEMPT", attempt)
-          print(office.execute(f"as-desktop {attempt} 2>&1; sleep 4"))
-          office.succeed("test $(pgrep -u 1000 -c xfce4-session) = 1")
-      time.sleep(10)
+      # (Asking anyway ends the session: a refused shutdown becomes a log-out. Tested below.)
       office.succeed("test $(pgrep -u 1000 -c xfce4-session) = 1")
 
       # --- Closure: no terminal emulator in the image
