@@ -357,8 +357,9 @@ let
       office.execute("as-desktop bash -c 'evince ${pdf} >/tmp/evince.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=240))
       office.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
+      # Without a keyring (P2) Element shows a "No encryption support" dialog first: an Electron window.
       try:
-          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'element'", timeout=timedelta(seconds=180))
+          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'electron\\|element'", timeout=timedelta(seconds=180))
       except Exception:
           print("ELEMENT log:\n" + office.execute("cat /tmp/element.log | tail -40")[1])
           print("ELEMENT processes:\n" + office.execute("ps -eo pid,args | grep -i [e]lement | cut -c1-200")[1])
