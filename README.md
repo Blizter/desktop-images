@@ -593,9 +593,9 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - **`browser-office` is not stable, and its picture is not asserted.** The browser path works end to end, but
   on the shared builder the client VM cannot keep up: Chromium's main thread sits at about 98 % of a CPU
   decoding 1080p in software, `VideoFrames have been skipped`, and the page answers DevTools calls up to
-  40 s late. In 8 runs of the test (after its first two, which failed on IPv6 name resolution), the page
+  40 s late. In 9 runs of the test (after its first two, which failed on IPv6 name resolution), the page
   reached the status `Streaming` every time. The first picture (the video canvas leaving its 800x600
-  default, "First video frame rendered") came in 5 runs (11.7 to 26 s after the page opened) and not within
+  default, "First video frame rendered") came in 6 runs (11.7 to 26 s after the page opened) and not within
   50 to 120 s in 3; the console then shows the video session started and no video packet. A DevTools
   screenshot did not arrive once in 120 s. The test asserts Streaming, WebTransport, the 1920x1080 canvas,
   the first frame, the clipboard refusal and no streaming error; it reports the screenshot and its
@@ -628,7 +628,7 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 | With one browser client (1080p, x264, the stream's default 20 Mbit/s) | 689 MiB used; the encoder process (`kyavserver`'s second process) 144 to 150 % of one CPU, still or with a window dragged over the screen (Xorg 13 %, `kycontroller` 14 to 27 %, PulseAudio 2 to 3 %) |
 | Stream of the probe, a window dragged over the screen, 12 s | H.264, 744 kbit/s (365 kbit/s in an earlier run with only the pointer moving) |
 | Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 14 to 16 s). To the panel in the P3 test: 53 s |
-| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 11.7 to 26 s in 5 of 8 runs, none within 50 to 120 s in the other 3 (see "Known limits") |
+| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 11.7 to 26 s in 6 of 9 runs, none within 50 to 120 s in the other 3 (see "Known limits") |
 
 The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB.
 `mate-panel` (through xfce4-settings' xapp) is gone from the closure; KDE's `kio` still comes in through
