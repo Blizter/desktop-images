@@ -368,7 +368,7 @@ let
       chmod 700 "$XDG_RUNTIME_DIR"
 
       export PATH="$PATH:/run/current-system/sw/bin"
-      export XDG_CONFIG_DIRS=${xdgConfig}/xdg:/run/current-system/sw/etc/xdg
+      export XDG_CONFIG_DIRS=${xdgConfig}/xdg:/etc/xdg:/run/current-system/sw/etc/xdg
       export XDG_DATA_DIRS=${hiddenApps}/share:/run/current-system/sw/share
       export XDG_MENU_PREFIX=xfce-
       export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce XDG_SESSION_TYPE=x11
