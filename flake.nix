@@ -86,6 +86,7 @@
       packages.x86_64-linux.stall-a = stall.stall-a;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
       packages.x86_64-linux.stall-b-ws = stall.stall-b-ws;
+      packages.x86_64-linux.stall-a-ws-active = stall.stall-a-ws-active;
       packages.x86_64-linux.stall-b = stall.stall-b;
       packages.x86_64-linux.debian-compare = (import ./checks/debian-compare.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).debian-compare;
       packages.x86_64-linux.kymedia = kyberParts.kymedia;

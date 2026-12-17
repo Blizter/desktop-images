@@ -8,7 +8,7 @@
 let
   inherit (import ./nodes.nix { inherit self pkgs; }) mkNodeWith seedWithEnv defaultNetwork mkNetwork idp;
 
-  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "info,txproto=debug" }:
+  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "info", activity ? false }:
     pkgs.testers.nixosTest {
       inherit name;
       globalTimeout = 10800;
@@ -73,6 +73,9 @@ let
                 print(f"ITERATION {index} CLIENT EVENTS (epoch seconds)\n" + events)
                 row["browser_first_picture_s"] = first
                 row["browser_streaming"] = "Streaming" in err
+            if ${if activity then "True" else "False"}:
+                # The screen changes all the time (a window dragged about), as a user's would.
+                desktop.execute("as-desktop-unit bash -c 'while true; do for x in 100 300 500 700; do wmctrl -r Nextcloud -e 0,$x,150,900,600; sleep 0.15; done; done >/dev/null 2>&1 &'")
             if ${toString cycles} > 0:
                 out = desktop.execute("${pkgs.python3}/bin/python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>&1")[1]
                 print(f"ITERATION {index} WEBSOCKET CYCLES\n" + out[-1500:])
@@ -114,6 +117,7 @@ in
 {
   # Server side only: WebSocket sessions on one boot, no browser.
   stall-a-ws = mk { name = "stall-a-ws"; iterations = 2; browser = false; cycles = 40; };
+  stall-a-ws-active = mk { name = "stall-a-ws-active"; iterations = 2; browser = false; cycles = 40; activity = true; };
   stall-b-ws = mk { name = "stall-b-ws"; iterations = 2; browser = false; cycles = 40; desktopCores = 6; };
   # A cold browser session per boot.
   stall-a = mk { name = "stall-a"; iterations = 10; cycles = 0; };
