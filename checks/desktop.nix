@@ -271,9 +271,8 @@ let
           "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Shutdown b false",
           "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Restart b false",
           "busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Suspend b false",
-          "xfce4-session-logout --halt --fast",
-          "xfce4-session-logout --suspend",
-          "xfce4-session-logout --switch-user",
+          # Not tried: `xfce4-session-logout --halt` is refused as a shutdown but ends the session
+          # (a log-out, and the VM then powers off). Nothing in the session offers it.
       ]:
           print("ATTEMPT", attempt)
           print(office.execute(f"as-desktop {attempt} 2>&1; sleep 4"))
