@@ -191,7 +191,9 @@ let
       assert xfconf("xfce4-panel", "/panels/panel-1/position") == "p=8;x=0;y=0"
       office.succeed("as-desktop xfconf-query -c xfwm4 -p /general/use_compositing | grep -qx false")
       # The panel is a real 32 px dock window along the bottom edge.
-      office.succeed("as-desktop xwininfo -root -children | grep -i xfce4-panel | grep -q '1920x32+0+1048'")
+      tree = as_desktop("xwininfo -root -tree")
+      print("WINDOWS\n" + "\n".join(line for line in tree.splitlines() if "xfce4-panel" in line.lower()))
+      assert re.search(r"xfce4-panel.*1920x32\+0\+1048", tree, re.I), "no 1920x32 panel at the bottom edge"
 
       # --- Applications: desktop files, programs and default handlers
       for desktop_id in expected + ["writer.desktop", "calc.desktop", "impress.desktop", "org.gnome.Evince.desktop"]:
