@@ -175,6 +175,8 @@ stdenv.mkDerivation {
     meson subprojects download ${lib.concatMapStringsSep " " (w: w.name) sources.wrapFiles}
     patchShebangs subprojects
 
+    # x264's configure takes $AS (stdenv sets it to binutils' as) over nasm
+    unset AS
     export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
     meson setup build --prefix=$out --libdir=lib --buildtype=release \
       --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled \
