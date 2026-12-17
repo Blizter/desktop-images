@@ -87,6 +87,8 @@ lib.makeScope newScope (
         lib.mapAttrs' (n: v: lib.nameValuePair "cargo-${n}" v) self.cargoDeps
         // {
           pnpm = self.kyber-web.pnpmDeps;
+          src = self.src;
+          webSrc = self.webSrc;
         }
       )
     );
