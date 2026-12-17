@@ -60,6 +60,7 @@
   udev,
   libevdev,
   libinput,
+  zlib,
 }:
 let
   python = python3.withPackages (
@@ -132,6 +133,7 @@ stdenv.mkDerivation {
     udev
     libevdev
     libinput
+    zlib # ffmpeg's .pc files say -lz
   ];
 
   # The build steps are ours (below), not the meson and cmake hooks'.
