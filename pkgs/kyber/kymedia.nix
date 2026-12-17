@@ -170,6 +170,11 @@ stdenv.mkDerivation {
     # libavconv is a submodule that meson's own wrap does not patch (build-linux.sh does this).
     cp -a subprojects/packagefiles/libavconv/. subprojects/libavconv/
 
+    # Unpack and patch the wrap archives now (meson would at setup), to fix their /bin/bash and
+    # /usr/bin/env shebangs: the sandbox has neither.
+    meson subprojects download ${lib.concatMapStringsSep " " (w: w.name) sources.wrapFiles}
+    patchShebangs subprojects
+
     export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
     meson setup build --prefix=$out --libdir=lib --buildtype=release \
       --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled
