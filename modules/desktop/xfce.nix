@@ -453,7 +453,8 @@ let
       export WINDBREAK_KEEP_PIDS="$XDG_RUNTIME_DIR/keep.pids"
       : >"$WINDBREAK_KEEP_PIDS"
 
-      say() { echo "windbreak-desktop-session: $*" >&2; }
+      # The seconds since the script began, to see where a stop spends its budget.
+      say() { echo "windbreak-desktop-session: [$SECONDS s] $*" >&2; }
 
       # Wait up to $1 seconds, and never past the stop deadline, for the given pids to be gone.
       wait_gone() {
@@ -574,7 +575,12 @@ let
           "Applications are being asked to save and close. What you saved in your home folder is kept." || true
         ${checkpoint}
         timeout 5 windbreak-desktop-logout || say "the log-out request failed"
-        if [ -n "$session_pid" ] && ! wait_gone 8 "$session_pid"; then say "xfce4-session did not end within 8 s"; fi
+        say "log-out requested"
+        if [ -n "$session_pid" ] && wait_gone 8 "$session_pid"; then
+          say "xfce4-session ended"
+        else
+          say "xfce4-session did not end within 8 s"
+        fi
         exit 0
       }
 
