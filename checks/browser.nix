@@ -17,7 +17,7 @@ let
       environment.systemPackages = [ pkgs.chromium pkgs.python3 ];
     };
 
-    testScript = ''
+    testScript = { nodes, ... }: ''
       import json
       import os
       import subprocess
@@ -55,7 +55,10 @@ let
       print("CHROMIUM", client.succeed("python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9222/json/version').read().decode())\""))
 
       t0 = time.monotonic()
-      client.execute(f"python3 /tmp/browser_probe.py 'https://desktop:8443/webclient/#kyber={token}' 45 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
+      # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
+      # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
+      address = "${nodes.desktop.networking.primaryIPAddress}"
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 45 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
       time.sleep(25)
       print("AGENT while the browser is connected:", desktop.succeed("fetch http://127.0.0.1:8444/state").strip())
       print("DESKTOP processes\n" + desktop.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-pcpu | head -8 | cut -c1-150"))
