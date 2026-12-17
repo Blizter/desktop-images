@@ -14,6 +14,7 @@
       ];
       spike = self.nixosConfigurations.spike;
       stall = import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
+      hang = import ./checks/hang.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
       kyberParts =
         (import nixpkgs {
           system = "x86_64-linux";
@@ -105,6 +106,19 @@
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
       packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.hang-repro = hang.hang-repro;
+      packages.x86_64-linux.kymedia-fixed = hang.fixedKyber.kymedia;
+      packages.x86_64-linux.hang-repro-log = hang.hang-repro-log;
+      packages.x86_64-linux.stat-base = hang.stat-base;
+      packages.x86_64-linux.stat-fixed = hang.stat-fixed;
+      packages.x86_64-linux.stat-multi = hang.stat-multi;
+      packages.x86_64-linux.stat-libavconv = hang.stat-libavconv;
+      packages.x86_64-linux.stat-predelay = hang.stat-predelay;
+      packages.x86_64-linux.stat-debuglog = hang.stat-debuglog;
+      packages.x86_64-linux.stat-2cpu = hang.stat-2cpu;
+      packages.x86_64-linux.wa-watchdog = hang.wa-watchdog;
+      packages.x86_64-linux.wa-retry = hang.wa-retry;
+      packages.x86_64-linux.wa-watchdog-same-login = hang.wa-watchdog-same-login;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
       packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
       packages.x86_64-linux.stall-b-ws = stall.stall-b-ws;

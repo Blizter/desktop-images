@@ -145,7 +145,12 @@ stdenv.mkDerivation {
   dontConfigure = true;
   doCheck = false;
 
+  # SPIKE (kyber-hang): symbols for gdb, same optimisation level as the release build.
+  dontStrip = true;
   env = {
+    NIX_CFLAGS_COMPILE = "-g";
+    CARGO_PROFILE_RELEASE_DEBUG = "2";
+    CARGO_PROFILE_RELEASE_STRIP = "none";
     CARGO_NET_OFFLINE = "true";
     # libplacebo's generators run in meson's own python: give it jinja2 and mako
     PYTHONPATH = "${python}/${python.sitePackages}";

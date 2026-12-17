@@ -1,0 +1,19 @@
+--- a/src/utils.c
++++ b/src/utils.c
+@@ -665,10 +665,16 @@ int sp_eventlist_dispatch(void *ctx, SPBufferList *list, SPEventType type, void
+                    expired ? "Expired, not signalling" : "Signalling",
+                    event->id, fstr);
+             av_free(fstr);
+ 
+             if (!expired) {
++                /* The waiter (further down, or sp_event_unref_await) tests dep_done and
++                 * enters pthread_cond_wait holding event->lock. Set the flag and wake it
++                 * under the same lock, or the wake-up can fall between its test and its
++                 * wait and is lost for good. */
++                pthread_mutex_lock(event->lock);
+                 event->dep_done = 1;
+                 pthread_cond_broadcast(&event->cond);
++                pthread_mutex_unlock(event->lock);
+             }
+ 
+             av_buffer_unref(&list->entries[i]);
