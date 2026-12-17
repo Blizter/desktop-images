@@ -26,6 +26,8 @@ lib.makeScope newScope (
       fetchgit {
         name = "${lib.replaceStrings [ "/" ] [ "-" ] entry.name}-${lib.substring 0 8 entry.rev}-src";
         inherit (entry) url rev hash;
+        # kysdk's submodules would include VLC (163 MiB): each one is a pinned entry of its own
+        fetchSubmodules = false;
       };
 
     byName = name: lib.findFirst (e: e.name == name) (throw "kyber: no ${name} in sources.json") sources.git;

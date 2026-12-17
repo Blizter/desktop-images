@@ -208,6 +208,10 @@ stdenv.mkDerivation {
     find $out/lib -name '*.a' -delete
     # Vulkan's registry scripts (python): not for running, and they would pull python in
     rm -rf $out/share/vulkan
+    # CMake config and libtool files are for building against it; liblua.so is not one of those:
+    # libtxproto links it
+    rm -rf $out/lib/cmake
+    find $out/lib -name '*.la' -delete
 
     runHook postBuild
   '';
@@ -216,7 +220,11 @@ stdenv.mkDerivation {
 
   meta = {
     description = "Kyber's media stack: FFmpeg, capture, encoders and kyavserver";
-    license = lib.licenses.agpl3Plus;
+    # FFmpeg is configured --enable-gpl (x264)
+    license = with lib.licenses; [
+      agpl3Plus
+      gpl2Plus
+    ];
     platforms = [ "x86_64-linux" ];
   };
 }

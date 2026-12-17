@@ -15,7 +15,7 @@ set -euo pipefail
 
 if [ -z "${KYBER_UPDATE_IN_SHELL:-}" ]; then
 	export KYBER_UPDATE_IN_SHELL=1
-	exec nix shell nixpkgs#git nixpkgs#jq nixpkgs#python3 \
+	exec nix shell --inputs-from "$(cd "$(dirname "$0")/../.." && pwd)" nixpkgs#git nixpkgs#jq nixpkgs#python3 \
 		-c "$0" "$@"
 fi
 
@@ -50,7 +50,7 @@ git -C "$work/kysdk" remote add origin https://gitlab.com/kyber/core/kysdk.git
 git -C "$work/kysdk" fetch -q --depth 1 "https://gitlab.com/kyber/core/kysdk.git" "$kysdk_commit"
 git -C "$work/kysdk" checkout -q FETCH_HEAD
 for m in kyctl kymedia kymux kynput kyutil; do
-	git -C "$work/kysdk" -c protocol.file.allow=always submodule update --init --depth 1 "$m"
+	git -C "$work/kysdk" submodule update --init --depth 1 "$m"
 done
 git -C "$work/kysdk/kymedia" submodule update --init --depth 1 \
 	subprojects/txproto subprojects/vlc-rs subprojects/libavconv

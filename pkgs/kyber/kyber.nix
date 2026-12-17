@@ -66,6 +66,8 @@ stdenv.mkDerivation {
     ln -s ${kymedia}/bin/kyavserver $out/bin/kyavserver
     ln -s ${kynput}/bin/kynputserver $out/bin/kynputserver
     ln -s ${kyber-web}/share/kyber/webclient $out/share/kyber/webclient
+    # where kycontroller looks when its configuration names no webclient (next to bin/)
+    ln -s share/kyber/webclient $out/webclient
     makeWrapper $out/libexec/kycontroller $out/bin/kycontroller --prefix PATH : $out/bin
     runHook postInstall
   '';

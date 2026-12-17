@@ -68,6 +68,8 @@ stdenv.mkDerivation {
     export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
     cargo build --release --bins --features sdl2
     install -D target/release/kynputserver $out/bin/kynputserver
+    # libkynput.so is what kynputserver loads; the rest is for building against it
+    rm -rf $out/include $out/lib/pkgconfig $out/lib/libkynput.a
     runHook postBuild
   '';
   dontInstall = true;

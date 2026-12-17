@@ -10,6 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+URL_RE = re.compile(r"^https://[A-Za-z0-9._/~-]+$")
+REV_RE = re.compile(r"^[0-9a-f]{40}$")
+
 work = Path(os.environ["KYBER_WORK"])
 old_path = Path(os.environ["KYBER_OLD_JSON"])
 old = json.loads(old_path.read_text()) if old_path.exists() else {}
@@ -33,16 +36,21 @@ def old_hash(url, rev):
 
 def prefetch(url, rev):
     """The hash fetchgit (nixpkgs as pinned by flake.lock) gives: nix-prefetch-git does not agree
-    on repositories that have submodules."""
+    on repositories that have submodules. url and rev come from upstream files: checked, and
+    passed as arguments, never pasted into the expression."""
+    if not URL_RE.match(url) or not REV_RE.match(rev):
+        sys.exit(f"refusing url {url!r} rev {rev!r}: not an https URL and a 40-hex commit")
     cached = None if os.environ.get("KYBER_REFETCH") else old_hash(url, rev)
     if cached:
         return cached
     expr = (
-        f'let f = builtins.getFlake "{os.environ["KYBER_REPO_ROOT"]}"; pkgs = import f.inputs.nixpkgs {{ }}; '
-        f'in pkgs.fetchgit {{ name = "kyber-prefetch-src"; url = "{url}"; rev = "{rev}"; hash = ""; }}'
+        "{ url, rev, root }: let f = builtins.getFlake root; pkgs = import f.inputs.nixpkgs { }; "
+        'in pkgs.fetchgit { name = "kyber-prefetch-src"; inherit url rev; fetchSubmodules = false; hash = ""; }'
     )
     res = subprocess.run(
-        ["nix", "build", "--no-link", "--impure", "--expr", expr], capture_output=True, text=True
+        ["nix", "build", "--no-link", "--impure", "--expr", expr,
+         "--argstr", "url", url, "--argstr", "rev", rev, "--argstr", "root", os.environ["KYBER_REPO_ROOT"]],
+        capture_output=True, text=True,
     )
     m = re.search(r"got:\s+(sha256-\S+)", res.stderr)
     if not m:
@@ -115,9 +123,11 @@ for wrap in sorted(wraps_dir.glob("*.wrap")):
         w = cp["wrap-git"]
         revision = w["revision"]
         url = w["url"]
+        if not URL_RE.match(url):
+            sys.exit(f"refusing url {url!r}")
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             # a tag: pin the commit it names
-            out = run("git", "ls-remote", url, f"refs/tags/{revision}^{{}}", f"refs/tags/{revision}")
+            out = run("git", "ls-remote", "--", url, f"refs/tags/{revision}^{{}}", f"refs/tags/{revision}")
             lines = [line.split("\t") for line in out.splitlines()]
             peeled = [commit for commit, ref in lines if ref.endswith("^{}")]
             revision = (peeled or [commit for commit, _ in lines])[0]
