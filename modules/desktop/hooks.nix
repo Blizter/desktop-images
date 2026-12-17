@@ -12,7 +12,7 @@ let
   # the file nothing is started and the keyring asks, as it always has.
   keyring = pkgs.writeShellApplication {
     name = "windbreak-keyring";
-    runtimeInputs = with pkgs; [ coreutils dbus gnome-keyring python3 ];
+    runtimeInputs = with pkgs; [ coreutils dbus gawk gnome-keyring python3 ];
     text = ''
       key_file=/run/windbreak/keyring/key
       [ -r "$key_file" ] || exit 0
@@ -23,18 +23,20 @@ let
       password=$(python3 -c 'import hashlib, sys; print(hashlib.shake_256(open(sys.argv[1], "rb").read()).hexdigest(32))' "$key_file")
       # In the foreground of a background job, so that its pid is known and the stop sequence
       # can spare it until the applications have closed. The password goes in on stdin.
-      printf '%s' "$password" | gnome-keyring-daemon --foreground --components=secrets --login >/dev/null &
+      log="''${XDG_RUNTIME_DIR:?}/keyring.log"
+      printf '%s' "$password" | gnome-keyring-daemon --foreground --components=secrets --login >"$log" 2>&1 &
       echo $! >>"''${WINDBREAK_KEEP_PIDS:?}"
       # Xfce starts once the daemon holds its name: a request before that would D-Bus-activate a
       # second daemon, without the password, which asks for one.
       for _ in $(seq 100); do
         if [ "$(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-          org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | tr -d ' ')" = true ]; then
+          org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | awk '{ print $NF }')" = true ]; then
           exit 0
         fi
         sleep 0.1
       done
-      echo "windbreak-keyring: the secret service did not start" >&2
+      echo "windbreak-keyring: the secret service did not start; the daemon said:" >&2
+      cat "$log" >&2
       exit 1
     '';
   };
