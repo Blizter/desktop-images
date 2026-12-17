@@ -2,7 +2,11 @@
 """A headless Kyber client for the VM test: signs in with a token, opens the control plane,
 starts a session over Kyber's WebSocket transport and reads what the server sends.
 
-Usage: kyber_probe.py TOKEN_FILE [SECONDS]
+Usage: kyber_probe.py TOKEN_FILE [SECONDS] [mux]
+
+With `mux` it only starts Kyber's QUIC data plane (the UDP listener), holds the session for SECONDS
+and logs out. Without it, the session streams over WebSocket for SECONDS (the two data planes
+exclude each other in one session).
 
 Prints one JSON object on the last line: what each step answered, and for the video and audio
 streams the number of messages and bytes, the H.264 NAL unit types found (Annex B start codes),
@@ -201,9 +205,15 @@ def main():
         out["control_first"] = f"none: {error!r}"
     log("control", out["control_status"], out["control_first"])
 
-    status, body = client.request("POST", "/kymux/start_mux", {"public_streamer_port": PORT})
-    out["start_mux"] = (status, body[:200])
-    log("start_mux", status, body[:200])
+    if "mux" in sys.argv[3:]:
+        status, body = client.request("POST", "/kymux/start_mux", {"public_streamer_port": PORT})
+        out["start_mux"] = (status, json.loads(body).get("certificate_hash") if status == 200 else body[:100])
+        log("start_mux", status, body[:200])
+        time.sleep(seconds)
+        out["logout"] = client.request("POST", "/session/logout")[0]
+        control.sock.close()
+        print(json.dumps(out))
+        return 0
 
     request = {
         "bitrate": 8_000_000,

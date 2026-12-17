@@ -223,6 +223,15 @@ let
       # checks/kyber_probe.py signs in with the realm's token, opens the control plane, starts a
       # session over Kyber's WebSocket transport (H.264 video, audio, input) and reads what comes.
       # Meanwhile the screen changes (the pointer moves over a window), so there is something to encode.
+      # First the QUIC data plane alone: its UDP listener (the contract's UDP 8443) while a client is signed in.
+      streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 6 mux >/tmp/mux.json 2>/tmp/mux.err &")
+      time.sleep(3)
+      udp = streaming.succeed("ss -Hlunp | grep ':8443 '")
+      print("STREAM UDP listener while a client is signed in:", udp.strip())
+      check("UDP 8443 is open once a client signs in (Kyber's QUIC data plane)", "kycontroller" in udp, udp)
+      streaming.wait_until_succeeds("test -s /tmp/mux.json", timeout=timedelta(seconds=30))
+      print("MUX result:", streaming.succeed("cat /tmp/mux.json").strip())
+      time.sleep(16)  # the seat stays with a login for 15 s (seat takeover patch)
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
       time.sleep(5)
       print("STREAM top while one client streams\n" + streaming.succeed("top -b -n 2 -d 4 -w 200 | tail -22"))
@@ -359,13 +368,17 @@ let
               screenshot(machine, f"recovery-{machine.name}")
               # The window may not have the focus (the Nextcloud sign-in window is also open): Return goes
               # to the Document Recovery dialog's default button, "Start Recovery", then to "Finish".
-              for step in range(20):
+              keys = ["Return", "Tab Tab Return", "alt+s", "Down Return", "space", "Tab space", "Return", "Return"]
+              for step in range(16):
                   windows = machine.execute("as-desktop wmctrl -l")[1]
                   print(f"RECOVERY step {step} on {machine.name}:\n" + windows)
                   if "Recovery" in windows:
-                      machine.execute("as-desktop bash -c 'xdotool search --name \"Document Recovery\" | head -1 | xargs -I{} xdotool windowactivate --sync {} key Return'")
-                      screenshot(machine, f"recovery-{machine.name}-{step}")
-                  elif "LibreOffice Writer" in windows:
+                      key = keys[step % len(keys)]
+                      print(f"RECOVERY keys on {machine.name}: {key}; focus before:", machine.execute("as-desktop xdotool getwindowfocus getwindowname")[1].strip())
+                      machine.execute(f"as-desktop bash -c 'xdotool search --name \"Document Recovery\" | head -1 | xargs -I{{}} xdotool windowactivate --sync {{}} key {key}'")
+                      if step < 3:
+                          screenshot(machine, f"recovery-{machine.name}-{step}")
+                  elif "LibreOffice Writer" in windows or "Untitled" in windows:
                       break
                   time.sleep(4)
               time.sleep(5)
