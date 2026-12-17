@@ -228,7 +228,6 @@ let
     nodes.desktop = mkNodeWith { persistentHome = false; memory = 4096; cores = 2; seedDisc = seedFor "stress-seed" "" true; };
     testScript = ''
       from datetime import timedelta
-      import time
       start_all()
       desktop.wait_for_unit("windbreak-desktop.service")
       desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=180))
