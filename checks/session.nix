@@ -48,6 +48,9 @@ let
           machine.copy_from_machine(f"/run/windbreak-desktop/{name}.xwd", "")
           subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.xwd", f"{out}/{name}.png"], check=True)
           os.remove(f"{out}/{name}.xwd")
+          # A copy in the build directory, which `nix build --keep-failed` keeps when a run fails.
+          os.makedirs("/build/screens", exist_ok=True)
+          subprocess.run(["cp", f"{out}/{name}.png", "/build/screens/"], check=False)
 
 
       def boot(machine, first):
@@ -83,9 +86,9 @@ let
       print("PROCESSES\n" + streaming.succeed("ps -eo pid,user,pcpu,rss,args --sort=-rss | grep -E 'ky|pulse|session-agent|Xorg|gnome-keyring' | grep -v grep | cut -c1-220"))
 
       def pid_of(machine, name):
-          # By process name, or by the whole command line (some of Kyber's programs rename their threads).
-          status, output = machine.execute(f"pgrep -x {name} | head -1; pgrep -xf {name} | head -1")
-          return output.split()[0] if output.split() else ""
+          # By process name or by the first word of the command line (Kyber's programs rename their threads).
+          status, output = machine.execute(f"ps -eo pid=,comm=,args= | awk -v n={name} '$2 == n || $3 == n || $3 ~ (\"/\" n \"$\") {{ print $1; exit }}'")
+          return output.strip()
 
       kycontroller = pid_of(streaming, "kycontroller")
       check("kycontroller runs", kycontroller != "")
@@ -216,8 +219,37 @@ let
       print("IDLE cpu time of the streaming parts\n" + streaming.succeed("ps -eo pid,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|pulseaudio|Xorg|session-agent' | grep -v grep | cut -c1-160"))
       print("SYSTEMD analyze\n" + streaming.succeed("systemd-analyze time; systemd-analyze blame | head -12"))
 
+      # ---------------------------------------------------------------- a headless client streams
+      # checks/kyber_probe.py signs in with the realm's token, opens the control plane, starts a
+      # session over Kyber's WebSocket transport (H.264 video, audio, input) and reads what comes.
+      # Meanwhile the screen changes (the pointer moves over a window), so there is something to encode.
+      streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
+      time.sleep(5)
+      print("STREAM top while one client streams\n" + streaming.succeed("top -b -n 2 -d 4 -w 200 | tail -22"))
+      for step in range(12):
+          streaming.execute(f"as-desktop xdotool mousemove {200 + 60 * step} {300 + 25 * step}")
+          time.sleep(0.4)
+      streaming.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=60))
+      print("PROBE stderr\n" + streaming.succeed("cat /tmp/probe.err"))
+      probe = json.loads(streaming.succeed("cat /tmp/probe.json"))
+      print("PROBE result:", json.dumps(probe, indent=1))
+      check("the realm's token for the allowed subject opens a session", probe.get("login") == 200, str(probe.get("login")))
+      check("the control plane says Welcome", "Welcome" in probe.get("control_first", ""), probe.get("control_first", ""))
+      check("start_session is accepted", probe.get("start_session", [0])[0] == 200, str(probe.get("start_session")))
+      video = probe.get("video", {})
+      check("video: the stream is opened", " 101 " in video.get("status", ""), video.get("status", ""))
+      check("video: encoded data arrives", video.get("messages", 0) > 0 and video.get("bytes", 0) > 1000, str(video))
+      check("video: it is H.264 (Annex B parameter sets and a picture)", {"7", "8"} <= set(video.get("nal_types", {})) and ({"5", "1"} & set(video.get("nal_types", {}))), str(video.get("nal_types")))
+      audio = probe.get("audio", {})
+      check("audio: the stream is opened", " 101 " in audio.get("status", ""), audio.get("status", ""))
+      print("STREAM agent while attached:", probe.get("agent_state_while_attached"), "| after:", probe.get("agent_state_after"))
+      check("the agent reports a client while one is attached", json.loads(probe.get("agent_state_while_attached", "{}")).get("attached") is True, str(probe.get("agent_state_while_attached")))
+      check("the agent reports none after it left", json.loads(probe.get("agent_state_after", "{}")).get("attached") is False, str(probe.get("agent_state_after")))
+      print("STREAM processes\n" + streaming.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|kynputserver|pulseaudio|Xorg' | grep -v grep | cut -c1-160"))
+
       # ---------------------------------------------------------------- who gets in
-      # The stand-in realm's token for the allowed subject opens a session; no token, a made-up
+      # The stand-in realm's token for the allowed subject opens a session (the probe below signs in with
+      # it); no token, a made-up
       # token, basic credentials and the JWT backend (a published development key) do not.
       def login(args, query="?auth=oidc"):
           answer = streaming.succeed(f"fetch -X POST {args} https://127.0.0.1:8443/session/login{query}").split("\n")
@@ -232,14 +264,12 @@ let
           "text that is not a token": login("-H 'Authorization: Bearer e30.e30.e30'"),
           "basic login": login("-u admin:admin", "?auth=basic"),
           "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "?auth=jwt"),
-          "good token": login(f"-H 'Authorization: Bearer {token}'"),
       }
       for label, answer in codes.items():
           print(f"AUTH {label}: {answer}")
       for label in ["made-up token", "token of another subject", "token of another audience", "expired token", "text that is not a token", "basic login", "jwt backend"]:
           check(f"{label} is refused", codes[label][0] in ("400", "401", "403"), str(codes[label]))
       check("no token is not let in", codes["no token"][0] in ("400", "401", "403"), str(codes["no token"]))
-      check("the realm's token for the allowed subject opens a session", codes["good token"][0] == "200" and "websocket" in codes["good token"][1], str(codes["good token"]))
       check("the JWT backend says it is disabled", "Disabled" in codes["jwt backend"][1], str(codes["jwt backend"]))
 
       # ---------------------------------------------------------------- unsaved work, the two ends
@@ -265,7 +295,7 @@ let
       def writer_text(machine):
           machine.succeed("as-desktop bash -c 'xdotool key ctrl+a ctrl+c'")
           time.sleep(1)
-          return as_desktop(machine, "xclip -selection clipboard -o").strip()
+          return machine.execute("as-desktop xclip -selection clipboard -o")[1].strip()
 
       # The extra applications of the stop test: what the stop sequence does to a browser and Element.
       stopping.execute("as-desktop-unit bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
@@ -327,15 +357,17 @@ let
           if shown:
               time.sleep(3)
               screenshot(machine, f"recovery-{machine.name}")
-              machine.execute("as-desktop xdotool key Return")
-              for _ in range(30):
-                  time.sleep(3)
+              # The window may not have the focus (the Nextcloud sign-in window is also open): Return goes
+              # to the Document Recovery dialog's default button, "Start Recovery", then to "Finish".
+              for step in range(20):
                   windows = machine.execute("as-desktop wmctrl -l")[1]
-                  print(f"RECOVERY step on {machine.name}:\n" + windows)
+                  print(f"RECOVERY step {step} on {machine.name}:\n" + windows)
                   if "Recovery" in windows:
-                      machine.execute("as-desktop xdotool key Return")
+                      machine.execute("as-desktop bash -c 'xdotool search --name \"Document Recovery\" | head -1 | xargs -I{} xdotool windowactivate --sync {} key Return'")
+                      screenshot(machine, f"recovery-{machine.name}-{step}")
                   elif "LibreOffice Writer" in windows:
                       break
+                  time.sleep(4)
               time.sleep(5)
               screenshot(machine, f"recovered-{machine.name}")
               recovered[machine.name] = writer_text(machine)

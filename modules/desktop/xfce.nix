@@ -504,11 +504,13 @@ let
         [ "$finished" -eq 0 ] || return 0
         finished=1
         local began=$SECONDS pid comm apps=() kept=()
+        local spared=" ${lib.concatStringsSep " " cfg.keepOnStop} "
         if [ "$deadline" -eq 0 ]; then deadline=$((SECONDS + budget)); fi
         say "processes of the unit: $(ps -o pid=,ppid=,comm= -p "$(unit_pids | paste -sd,)" | awk '{ printf "%s/%s/%s ", $1, $2, $3 }')"
         while read -r pid; do
           [ -r "/proc/$pid/comm" ] || continue
           read -r comm <"/proc/$pid/comm" || continue
+          case $spared in *" $comm "*) continue ;; esac
           say "SIGTERM application $pid ($comm)"
           apps+=("$pid")
           kill -TERM "$pid" 2>/dev/null || true
@@ -687,6 +689,15 @@ in
       default = { };
       description = "Autostart entries: file name without .desktop, and its content.";
     };
+    keepOnStop = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "xfconfd" "dconf-service" "xfce4-notifyd" ];
+      description = ''
+        Process names (the kernel's 15 characters) the stop sequence spares while the applications
+        close: the settings services they write to and the notification service. They end with the
+        bus, after the applications. (Daemons a hook starts are spared through $WINDBREAK_KEEP_PIDS.)
+      '';
+    };
     hooks = {
       keyring = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
@@ -737,6 +748,10 @@ in
       {
         assertion = !config.services.xserver.desktopManager.xfce.enable;
         message = "windbreak.desktop starts Xfce itself; do not enable the NixOS Xfce module.";
+      }
+      {
+        assertion = lib.all (name: lib.stringLength name <= 15) cfg.keepOnStop;
+        message = "windbreak.desktop.keepOnStop names are matched against the kernel's process names, of at most 15 characters.";
       }
       {
         assertion = cfg.launchers != [ ];
