@@ -76,6 +76,8 @@ let
             if ${if activity then "True" else "False"}:
                 # The screen changes all the time (a window dragged about), as a user's would.
                 desktop.execute("as-desktop-unit bash -c 'while true; do for x in 100 300 500 700; do wmctrl -r Nextcloud -e 0,$x,150,900,600; sleep 0.15; done; done >/dev/null 2>&1 &'")
+            desktop.copy_from_host("${./thread_sampler.sh}", "/tmp/thread_sampler.sh")
+            desktop.execute("sh /tmp/thread_sampler.sh >/dev/null 2>&1 &")
             if ${toString cycles} > 0:
                 out = desktop.execute("${pkgs.python3}/bin/python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>&1")[1]
                 print(f"ITERATION {index} WEBSOCKET CYCLES\n" + out[-1500:])
@@ -97,9 +99,10 @@ let
             row["video_processes"] = sum(1 for k in kinds.values() if k == "Video")
             row["video_without_config"] = sum(1 for p in failed if kinds[p] == "Video")
             row["audio_without_config"] = sum(1 for p in failed if kinds[p] == "Audio")
-            for label, pids in (("FAILED", [p for p in failed if kinds[p] == "Video"][:2]), ("GOOD", good[:1])):
+            for label, pids in (("FAILED", [p for p in failed if kinds[p] == "Video"][:4]), ("GOOD", good[:1])):
                 for p in pids:
                     print(f"ITERATION {index} {label} video process {p}\n" + "\n".join(by_pid[p][:150]))
+                    print(f"ITERATION {index} {label} video process {p} THREADS\n" + desktop.execute(f"cat /tmp/samples/{p}/threads 2>&1")[1])
             journal = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -v 'actix_web\\|quinn\\|h2::' | grep -E '%s' | cut -c1-200" % KEY)[1]
             print(f"ITERATION {index} SERVER LOG\n" + journal)
             row["server_config_packets"] = len(re.findall(r"onfig packet", journal))
