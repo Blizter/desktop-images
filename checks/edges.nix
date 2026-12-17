@@ -169,6 +169,10 @@ let
               check(f"{machine.name}: the desktop unit started exactly once (no restart loop)", len(seen["starts"]) == 1, str(seen["starts"]))
               check(f"{machine.name}: the unit said why" + (f" ({needle})" if needle else ""), needle in seen["journal"], seen["journal"][-300:])
 
+      # They powered off by themselves: tell the driver, which would otherwise talk to them at the end.
+      for machine in [notls, noidp]:
+          machine.wait_for_shutdown()
+
       badport.wait_for_unit("windbreak-seed.service")
       badport.wait_until_succeeds("systemctl is-failed windbreak-dataplane-port.service", timeout=timedelta(seconds=60))
       time.sleep(20)

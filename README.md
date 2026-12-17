@@ -625,26 +625,40 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   gone and the secret stored before is **not served**: D-Bus activation of `org.freedesktop.secrets` fails ("Failed
   to execute program org.freedesktop.secrets"; a new daemon would have no password). The session does not
   restart the keyring. What a user would see in Element after it was not tested.
-- **`browser-office` is not stable, and its picture is not asserted.** The browser path works end to end, but
-  on the shared builder the client VM cannot keep up: Chromium's main thread sits at about 98 % of a CPU
-  decoding 1080p in software, `VideoFrames have been skipped`, and the page answers DevTools calls up to
-  40 s late. In 9 runs of the test (after its first two, which failed on IPv6 name resolution), the page
-  reached the status `Streaming` every time. The first picture (the video canvas leaving its 800x600
-  default, "First video frame rendered") came in 6 runs (11.7 to 26 s after the page opened) and not within
-  50 to 120 s in 3; the console then shows the video session started and no video packet. A DevTools
-  screenshot did not arrive once in 120 s. The test asserts Streaming, WebTransport, the 1920x1080 canvas,
-  the first frame, the clipboard refusal and no streaming error; it reports the screenshot and its
-  difference from the X screen without asserting them (0.015 normalised RMSE on a still desktop; 0.33 to
-  0.43 when the last painted frame was older than the desktop). It is a probe of the browser path, not a
-  gate; the WebSocket probe in `session-office` is the stable proof of encoded video.
-- **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
-  status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
-  default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
-  shows the video session started and no video packet. Once the screenshot call of the browser (a page
-  decoding 1080p in software) did not answer in 120 s. The cause is not found (the encoder was idle in
-  the failing runs; the client's Chromium main process was at 98 % of a CPU). Treat the check as a probe of
-  the browser path, not a gate; the WebSocket probe in `session-office` is the stable proof of
-  encoded video.
+- **About one session in five gets no video: Kyber's video encoder process never starts its pipeline.** (This is
+  what made the browser probe, now `packages.x86_64-linux.browser-office-probe`, unstable; it is not asserted in
+  any check.) Investigation, builder VM (KVM), `checks/stall.nix` and `checks/kyber_cycles.py`:
+
+  | Variant | Sessions | No first video |
+  |---|---|---|
+  | (a) the image as is, desktop 4 vCPU, WebSocket client on the desktop itself (40 sessions per boot, 4 boots) | 160 | 37 (23 %) (plus 1 of 20 in a short run) |
+  | (a) the same, with a window dragged over the screen the whole time | 80 | 14 (18 %) |
+  | (b) desktop 6 vCPU, WebSocket | 80 | 11 (14 %) |
+  | (a) browser (headless Chromium on a 4 vCPU VM), one cold session per boot, 10 boots (final run) | 10 | 1 (first picture after 8 to 15 s otherwise); the earlier runs of the harness: 2 of 5 |
+  | (b) browser on a 2 vCPU VM, desktop 6 vCPU, 10 boots | 10 | 0 (first picture after 18 to 27 s: the client is slow) |
+  | (c) the lab-proven Debian VM image (`work/`, Kyber 0.29.0 built another way), same runner, same settings disc: WebSocket | 60 | 6 (10 %) |
+  | (c) the same, browser, 10 boots | 10 | 0 |
+
+  The audio stream has the same failure less often (Nix: 6 to 9 % of sessions; Debian: 0 of 60).
+  Not significant between Nix and Debian at these numbers (38 of 180 against 6 of 60, Fisher exact p = 0.06).
+  **What fails:** in every failing session the video process (`kyavserver`, started per session) logs "Start
+  screen grab" and "Create encoder libx264" at most, never "Send config packet", and nothing else, with no
+  error. Sampled 4 s after the start (`checks/thread_sampler.sh`), a failing process has no `lavfi:graph` and no
+  `lavc:libx264` thread (a working one has five and one): its main thread waits in `futex`, the other threads
+  are idle (`epoll_wait`, `futex`, `poll`). So the capture and encoder pipeline is never built and the process
+  waits for something that does not come: a start-up deadlock or lost wake-up in the txproto pipeline set up, not a
+  slow encoder, and not a client problem (it happens with a WebSocket client on the desktop itself, and the
+  web client's picture only shows it). A moving screen does not change it (18 % with a window being dragged, so
+  it is not "capture waits for the screen to change"), more vCPUs do not cure it (14 %). The browser, once
+  the stream started, shows the picture; where it did not, there is no retry in the web client, the page says
+  `Streaming` and the canvas stays at 800x600.
+  **What is not established:** the line that deadlocks (no backtrace: needs `gdb` or `eu-stack` on a hung
+  `kyavserver`, and symbols), and why Debian shows fewer (10 %, not significant): its image was not compared
+  line by line with this one beyond the Kyber configuration (the module's `kyber.toml` differs from `work/`'s
+  only in the web client path, the TLS paths and no `/opt`); the x264 and FFmpeg build flags were not compared.
+  Kyber was not patched. **What a fix needs:** a backtrace of a hung `kyavserver` (all threads), the cause in
+  txproto's start-up, and meanwhile a watchdog in `kycontroller` (restart the video service when no config
+  packet arrives within a few seconds) or a retry in the client.
 - Not tested: a reconnect or seat takeover, real GPU-less frame rates at load, touch.
 
 ### Measurements (builder VM `nix-builder`, shared with other builds; test VMs 4 vCPU, 6 GiB, KVM)
@@ -659,7 +673,7 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 | With one browser client (1080p, x264, the stream's default 20 Mbit/s) | 689 MiB used; the encoder process (`kyavserver`'s second process) 144 to 150 % of one CPU, still or with a window dragged over the screen (Xorg 13 %, `kycontroller` 14 to 27 %, PulseAudio 2 to 3 %) |
 | Stream of the probe, a window dragged over the screen, 12 s | H.264, 744 kbit/s (365 kbit/s in an earlier run with only the pointer moving) |
 | Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 14 to 16 s). To the panel in the P3 test: 53 s |
-| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 11.7 to 26 s in 6 of 9 runs, none within 50 to 120 s in the other 3 (see "Known limits") |
+| Browser (Chromium on a second VM) | page open to the first picture: 8 to 15 s with a 4 vCPU client, 18 to 27 s with a 2 vCPU client (see "Known limits" for the sessions that get none) |
 
 The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB.
 `mate-panel` (through xfce4-settings' xapp) is gone from the closure; KDE's `kio` still comes in through
