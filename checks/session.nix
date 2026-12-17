@@ -236,7 +236,7 @@ let
       print("IDLE vmstat\n" + streaming.succeed("vmstat 5 3"))
       print("IDLE top\n" + streaming.succeed("top -b -n 2 -d 10 -w 200 | tail -22"))
       print("IDLE cpu time of the streaming parts\n" + streaming.succeed("ps -eo pid,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|pulseaudio|Xorg|session-agent' | grep -v grep | cut -c1-160"))
-      print("SYSTEMD analyze\n" + streaming.succeed("systemd-analyze time; systemd-analyze blame | head -12"))
+      print("SYSTEMD analyze\n" + streaming.execute("systemd-analyze time; systemd-analyze blame | head -12")[1])
 
       # ---------------------------------------------------------------- a headless client streams
       # checks/kyber_probe.py signs in with the realm's token, opens the control plane, starts a
