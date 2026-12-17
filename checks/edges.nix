@@ -107,10 +107,10 @@ let
       wantedBy = [ "multi-user.target" ];
       path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
       script = ''
-        journalctl -f -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/xchg/journal &
+        journalctl -f -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/shared/journal &
         while true; do
-          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/xchg/events
-          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/xchg/events
+          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/shared/events
+          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/shared/events
           sleep 0.2
         done
       '';
@@ -147,6 +147,7 @@ let
           else:
               return None, limit
           took = time.monotonic() - started
+          print(f"{machine.name}: shared_dir {machine.shared_dir}: {sorted(p.name for p in machine.shared_dir.iterdir())}; state_dir {machine.state_dir}: {sorted(p.name for p in machine.state_dir.iterdir())}")
           events = (machine.shared_dir / "events").read_text() if (machine.shared_dir / "events").exists() else ""
           journal = (machine.shared_dir / "journal").read_text() if (machine.shared_dir / "journal").exists() else ""
           starts = {line for line in events.splitlines() if re.fullmatch(r"[0-9a-f]{32}", line)}
