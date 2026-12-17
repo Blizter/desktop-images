@@ -346,6 +346,8 @@ let
       print("IDLE free -m\n" + office.succeed("free -m"))
       print("IDLE loadavg " + office.succeed("cat /proc/loadavg"))
       print("IDLE vmstat\n" + office.succeed("vmstat 5 3"))
+      print("IDLE top\n" + office.succeed("top -b -n 2 -d 5 | tail -25"))
+      office.fail("journalctl -b --since '-30s' | grep -q 'Failed to set property .*items'")
       print("IDLE processes\n" + office.succeed("ps -eo rss,comm --sort=-rss | head -15"))
       screenshot("desktop-idle")
 

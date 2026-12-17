@@ -387,6 +387,14 @@ let
         rm -f "$HOME/.config/xfce4/xfconf/xfce-perchannel-xml/$channel.xml"
       done
 
+      # The launcher plugin copies a desktop-file ID into its own folder and then tries to rewrite
+      # its (locked) item list, again and again. Give it the copies it wants, so nothing is rewritten.
+      ${lib.concatStrings (lib.zipListsWith (id: launcher: ''
+        mkdir -p "$HOME/.config/xfce4/panel/launcher-${toString id}"
+        cp -L /run/current-system/sw/share/applications/${launcher} "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
+        chmod u+w "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
+      '') launcherIds cfg.launchers)}
+
       xorg_pid="" session_pid="" bus_pid=""
       cleanup() {
         trap - EXIT
