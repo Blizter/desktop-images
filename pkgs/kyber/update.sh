@@ -2,6 +2,7 @@
 # Re-derive pkgs/kyber/sources.json after a Kyber pin moves (see pkgs/kyber/README.md).
 #
 #   pkgs/kyber/update.sh                      # same pins: re-check tags and recompute the git/wrap hashes
+#   KYBER_REFETCH=1 pkgs/kyber/update.sh      # also recompute the hashes it already has
 #   KYSDK_COMMIT=<40 hex> KYBER_WEB_COMMIT=<40 hex> KYBER_VERSION=0.30.0 pkgs/kyber/update.sh
 #
 # It checks that the version's tags name the two commits (as work/Dockerfile does), walks the
@@ -10,6 +11,9 @@
 # computed here (they need a Linux build): it empties them, and `nix build` prints the new ones
 # (README, "Updating Kyber").
 set -euo pipefail
+
+# The fetchgit hashes are those of a Linux checkout: a macOS one gave three different ones.
+[ "$(uname -s)" = Linux ] || { echo "update.sh: run it on Linux (the builder), not $(uname -s)" >&2; exit 1; }
 
 if [ -z "${KYBER_UPDATE_IN_SHELL:-}" ]; then
 	export KYBER_UPDATE_IN_SHELL=1

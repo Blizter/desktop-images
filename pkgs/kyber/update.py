@@ -32,7 +32,7 @@ def old_hash(url, rev):
 
 
 def prefetch(url, rev):
-    cached = old_hash(url, rev)
+    cached = None if os.environ.get("KYBER_REFETCH") else old_hash(url, rev)
     if cached:
         return cached
     out = json.loads(run("nix-prefetch-git", "--url", url, "--rev", rev, "--quiet"))
