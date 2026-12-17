@@ -84,7 +84,7 @@ let
     for file in ${lib.concatMapStringsSep " " toString hiddenFiles}; do hide "$file"; done
   '';
 
-  # ---- xfconf: the system layer. `locked="*"` makes a channel read-only for every user and makes
+  # ---- xfconf: the system layer. `unlocked="root"` makes a channel read-only for everyone but root (xfconf has no wildcard) and makes
   # the daemon ignore what a home holds for it (docs/spec/perchannel-xml.txt in xfconf). ----------
   launcherIds = lib.imap0 (index: _: 11 + index) cfg.launchers;
   strings = values: lib.concatMapStrings (value: ''<value type="string" value="${value}"/>'') values;
@@ -95,7 +95,7 @@ let
       <property name="default-category" type="int" value="0"/>
       <property name="favorites" type="array">${strings cfg.favorites}</property>
       <property name="recent-items-max" type="int" value="0"/>
-      <property name="search-actions" type="uint" value="0"/>
+      <property name="search-actions" type="int" value="0"/>
       <property name="show-command-settings" type="bool" value="false"/>
       <property name="show-command-lockscreen" type="bool" value="false"/>
       <property name="show-command-switchuser" type="bool" value="false"/>
@@ -139,7 +139,7 @@ let
   panelIds = [ 1 2 ] ++ launcherIds ++ [ 3 4 5 6 ];
   channels = {
     xfce4-panel = ''
-      <channel name="xfce4-panel" version="1.0" locked="*">
+      <channel name="xfce4-panel" version="1.0" unlocked="root">
         <property name="configver" type="int" value="2"/>
         <property name="panels" type="array">
           <value type="int" value="1"/>
@@ -159,7 +159,7 @@ let
       </channel>
     '';
     xfwm4 = ''
-      <channel name="xfwm4" version="1.0" locked="*">
+      <channel name="xfwm4" version="1.0" unlocked="root">
         <property name="general" type="empty">
           <property name="use_compositing" type="bool" value="false"/>
           <property name="theme" type="string" value="Default"/>
@@ -181,7 +181,7 @@ let
       </channel>
     '';
     xsettings = ''
-      <channel name="xsettings" version="1.0" locked="*">
+      <channel name="xsettings" version="1.0" unlocked="root">
         <property name="Net" type="empty">
           <property name="ThemeName" type="string" value="Adwaita"/>
           <property name="IconThemeName" type="string" value="Adwaita"/>
@@ -204,7 +204,7 @@ let
       </channel>
     '';
     xfce4-session = ''
-      <channel name="xfce4-session" version="1.0" locked="*">
+      <channel name="xfce4-session" version="1.0" unlocked="root">
         <property name="general" type="empty">
           <property name="FailsafeSessionName" type="string" value="Failsafe"/>
           <property name="PromptOnLogout" type="bool" value="false"/>
@@ -245,7 +245,7 @@ let
     '';
     # The desktop has no icons and no menu of its own: right-click opens nothing.
     xfce4-desktop = ''
-      <channel name="xfce4-desktop" version="1.0" locked="*">
+      <channel name="xfce4-desktop" version="1.0" unlocked="root">
         <property name="backdrop" type="empty">
           <property name="screen0" type="empty">
             <property name="monitorDUMMY0" type="empty">
@@ -275,7 +275,7 @@ let
     '';
     # Only the shortcuts a Windows user knows. No terminal, no screen locker, no power keys.
     xfce4-keyboard-shortcuts = ''
-      <channel name="xfce4-keyboard-shortcuts" version="1.0" locked="*">
+      <channel name="xfce4-keyboard-shortcuts" version="1.0" unlocked="root">
         <property name="commands" type="empty">
           <property name="default" type="empty"/>
           <property name="custom" type="empty">
@@ -302,7 +302,7 @@ let
       </channel>
     '';
     xfce4-notifyd = ''
-      <channel name="xfce4-notifyd" version="1.0" locked="*">
+      <channel name="xfce4-notifyd" version="1.0" unlocked="root">
         <property name="notify-location" type="uint" value="3"/>
         <property name="do-not-disturb" type="bool" value="false"/>
         <property name="log-level" type="uint" value="0"/>
