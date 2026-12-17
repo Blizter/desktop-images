@@ -217,17 +217,25 @@ let
       office.succeed("grep -q DisableTelemetry /etc/firefox/policies/policies.json || grep -rq DisableTelemetry /run/current-system/sw/lib/firefox*")
 
       # --- Lockdown: refused through xfconf-query, as uid 1000
-      for channel, prop, args in [
-          ("xfce4-panel", "/panels/panel-1/size", "-s 48"),
-          ("xfce4-panel", "/plugins/plugin-1/show-command-logout", "-s true"),
-          ("xfce4-panel", "/panels/panel-1/new-property", "-n -t int -s 1"),
-          ("xfwm4", "/general/use_compositing", "-s true"),
-          ("xsettings", "/Xft/DPI", "-s 200"),
-          ("xfce4-session", "/general/SaveOnExit", "-s true"),
+      # xfconf-query writes through a cache and exits 0 before the daemon answers, so the proof of
+      # refusal is twofold: the value stays, and the daemon's own reply to SetProperty is an error.
+      for channel, prop, query_args, variant in [
+          ("xfce4-panel", "/panels/panel-1/size", "-s 48", "u 48"),
+          ("xfce4-panel", "/plugins/plugin-1/show-command-logout", "-s true", "b true"),
+          ("xfce4-panel", "/panels/panel-1/new-property", "-n -t int -s 1", "i 1"),
+          ("xfwm4", "/general/use_compositing", "-s true", "b true"),
+          ("xsettings", "/Xft/DPI", "-s 200", "i 200"),
+          ("xfce4-session", "/general/SaveOnExit", "-s true", "b true"),
       ]:
-          result = office.execute(f"as-desktop xfconf-query -c {channel} -p {prop} {args} 2>&1")
-          print("LOCKED", channel, prop, result)
-          assert result[0] != 0, (channel, prop, result)
+          before = office.execute(f"as-desktop xfconf-query -c {channel} -p {prop}")[1]
+          office.execute(f"as-desktop xfconf-query -c {channel} -p {prop} {query_args}")
+          after = office.execute(f"as-desktop xfconf-query -c {channel} -p {prop}")[1]
+          assert before == after, (channel, prop, before, after)
+          status, output = office.execute(
+              f"as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv {channel} {prop} {variant} 2>&1"
+          )
+          print("LOCKED", channel, prop, status, output.strip())
+          assert status != 0 and "ermission" in output, (channel, prop, status, output)
       assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
       assert xfconf("xfce4-panel", "/plugins/plugin-1/show-command-logout") == "false"
       # An unlocked channel still takes writes, so the refusals above are the lock and not a dead daemon.
