@@ -141,7 +141,11 @@ stdenv.mkDerivation {
   dontConfigure = true;
   doCheck = false;
 
-  env.CARGO_NET_OFFLINE = "true";
+  env = {
+    CARGO_NET_OFFLINE = "true";
+    # libplacebo's generators run in meson's own python: give it jinja2 and mako
+    PYTHONPATH = "${python}/${python.sitePackages}";
+  };
 
   postPatch = ''
     patchShebangs kymedia
