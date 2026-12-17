@@ -134,10 +134,15 @@ def main():
         for event in cdp.events[printed:]:
             print("EVENT", event, file=sys.stderr, flush=True)
         printed = len(cdp.events)
-    image = cdp.call("Page.captureScreenshot", format="png")
-    with open(shot, "wb") as handle:
-        handle.write(base64.b64decode(image["result"]["data"]))
     out["events"] = cdp.events[:400]
+    try:
+        cdp.sock.settimeout(90)
+        image = cdp.call("Page.captureScreenshot", format="png")
+        with open(shot, "wb") as handle:
+            handle.write(base64.b64decode(image["result"]["data"]))
+        out["screenshot"] = "ok"
+    except (OSError, EOFError, KeyError) as error:  # a page busy decoding video can be slow to paint
+        out["screenshot"] = f"failed: {error!r}"
     print(json.dumps(out))
 
 
