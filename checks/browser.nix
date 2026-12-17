@@ -65,7 +65,8 @@ let
       try:
           client.wait_until_succeeds("grep -q '\"w\": 1920, \"h\": 1080' /tmp/probe.err", timeout=timedelta(seconds=120))
       except Exception:
-          print("PROBE stderr when no picture came\n" + client.execute("cat /tmp/probe.err")[1][-6000:])
+          print("PROBE events when no picture came\n" + client.execute("grep -a EVENT /tmp/probe.err | cut -c1-260 | tail -70")[1])
+          print("DESKTOP log when no picture came\n" + desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -v actix_web | tail -50 | cut -c1-260")[1])
           print("CLIENT top\n" + client.execute("top -b -n 1 -w 200 | head -14")[1])
           print("DESKTOP top\n" + desktop.execute("top -b -n 1 -w 200 | head -14")[1])
           print("CHROMIUM log\n" + client.execute("tail -20 /tmp/chromium.log")[1])
