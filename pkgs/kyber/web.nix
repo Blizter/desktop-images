@@ -22,7 +22,7 @@
   wasm-bindgen-cli_0_2_100,
   binaryen,
   gnupatch,
-  jq,
+  lld,
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "kyber-web";
@@ -47,6 +47,7 @@ stdenv.mkDerivation (finalAttrs: {
     wasm-bindgen-cli_0_2_100
     binaryen
     gnupatch
+    lld # rustc links wasm32 with it
   ];
 
   env = {
