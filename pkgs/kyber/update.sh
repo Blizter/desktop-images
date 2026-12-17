@@ -42,7 +42,8 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export KYBER_WORK=$work KYBER_VERSION_PIN=$version KYSDK_COMMIT_PIN=$kysdk_commit WEB_COMMIT_PIN=$web_commit
-export KYBER_OLD_JSON=$json KYBER_REPO_ROOT=$(cd "$here/../.." && pwd)
+KYBER_REPO_ROOT=$(cd "$here/../.." && pwd)
+export KYBER_OLD_JSON=$json KYBER_REPO_ROOT
 
 # Clone the roots and walk the submodules; vlc and libvlcjni are client-only.
 git init -q "$work/kysdk"
