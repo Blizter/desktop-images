@@ -177,7 +177,12 @@ stdenv.mkDerivation {
 
     export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
     meson setup build --prefix=$out --libdir=lib --buildtype=release \
-      --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled
+      --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled \
+      || {
+        # the sub-project configure logs are what says why
+        for log in build/meson-logs/*-configure.log; do echo "== $log"; tail -n 40 "$log"; done
+        exit 1
+      }
     meson compile -C build
     meson install -C build
 
