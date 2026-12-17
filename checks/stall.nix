@@ -8,7 +8,7 @@
 let
   inherit (import ./nodes.nix { inherit self pkgs; }) mkNodeWith seedWithEnv defaultNetwork mkNetwork idp;
 
-  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "debug" }:
+  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "info" }:
     pkgs.testers.nixosTest {
       inherit name;
       globalTimeout = 10800;

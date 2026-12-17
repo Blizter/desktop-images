@@ -427,9 +427,10 @@ let
 
       ${preStart}
 
-      # Written when the session ended in an orderly way (every application closed on SIGTERM within
-      # the stop budget); removed at the start of the next session, so that a session that dies any
-      # other way leaves none.
+      # Written when the session ended in an orderly way: every application *exited* after SIGTERM
+      # within the stop budget. It does not say they exited cleanly: Element's Electron process
+      # ends with SIGILL on SIGTERM (seen in every test run) and still counts. Removed at the start of
+      # the next session, so that a session that dies any other way leaves none.
       marker="$HOME/.local/state/windbreak/clean-stop"
       rm -f "$marker"
       orderly=0
