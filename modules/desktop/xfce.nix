@@ -59,6 +59,23 @@ let
   '';
 
   # ---- Launchers hidden from every menu: settings, session and about dialogs ------------------
+  # xfce4-settings pulls xapp (for one gsettings schema of its Appearance dialog, which is hidden)
+  # and through it mate-panel, and colord: neither is used.
+  xfce4-settings = pkgs.xfce4-settings.override {
+    xapp = pkgs.emptyDirectory;
+    withColord = false;
+  };
+  # xdg-utils reaches libwww-perl (lwp-request, lwp-download) through XML::Twig's perl path: cut it.
+  xdg-utils = pkgs.xdg-utils.override {
+    perlPackages = pkgs.perlPackages.overrideScope (final: prev: {
+      XMLTwig = prev.XMLTwig.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.removeReferencesTo ];
+        postFixup = (old.postFixup or "") + ''
+          find "$out" -type f -exec remove-references-to -t ${prev.LWP} '{}' +
+        '';
+      });
+    });
+  };
   hiddenPackages = with pkgs; [
     xfce4-settings
     xfce4-session
@@ -82,6 +99,9 @@ let
       for file in "$dir"/*.desktop; do hide "$file"; done
     done
     for file in ${lib.concatMapStringsSep " " toString hiddenFiles}; do hide "$file"; done
+    ${lib.concatStrings (lib.mapAttrsToList (id: override: ''
+      sed -e 's/^Icon=.*/Icon=${override.icon}/' ${override.source} >"$out/share/applications/${id}"
+    '') cfg.iconOverrides)}
   '';
 
   # ---- xfconf: the system layer. `unlocked="root"` makes a channel read-only for everyone but root (xfconf has no wildcard) and makes
@@ -128,6 +148,10 @@ let
       <property name="flat-buttons" type="bool" value="true"/>
       <property name="show-handle" type="bool" value="false"/>
     </property>
+    <property name="plugin-7" type="string" value="separator">
+      <property name="style" type="uint" value="0"/>
+      <property name="expand" type="bool" value="true"/>
+    </property>
     <property name="plugin-5" type="string" value="systray">
       <property name="known-legacy-items" type="array"/>
     </property>
@@ -138,7 +162,7 @@ let
       <property name="tooltip-format" type="string" value="%A %d %B %Y"/>
     </property>
   '';
-  panelIds = [ 1 2 ] ++ launcherIds ++ [ 3 4 5 6 ];
+  panelIds = [ 1 2 ] ++ launcherIds ++ [ 3 4 7 5 6 ];
   channels = {
     xfce4-panel = ''
       <channel name="xfce4-panel" version="1.0" unlocked="root">
@@ -212,6 +236,7 @@ let
           <property name="PromptOnLogout" type="bool" value="false"/>
           <property name="SaveOnExit" type="bool" value="false"/>
           <property name="AutoSave" type="bool" value="false"/>
+          <property name="LockCommand" type="string" value=""/>
         </property>
         <property name="startup" type="empty">
           <property name="ssh-agent" type="empty">
@@ -391,7 +416,7 @@ let
       # its (locked) item list, again and again. Give it the copies it wants, so nothing is rewritten.
       ${lib.concatStrings (lib.zipListsWith (id: launcher: ''
         mkdir -p "$HOME/.config/xfce4/panel/launcher-${toString id}"
-        cp -L /run/current-system/sw/share/applications/${launcher} "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
+        cp -L ${if cfg.iconOverrides ? ${launcher} then "${hiddenApps}/share/applications" else "/run/current-system/sw/share/applications"}/${launcher} "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
         chmod u+w "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
       '') launcherIds cfg.launchers)}
 
@@ -496,11 +521,6 @@ in
         by Xfce: LibreOffice keeps a recovery copy in the home and offers it at the next start.
       '';
     };
-    keepOnStop = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ "dbus-daemon" "Xorg" ];
-      description = "Processes the stop sequence leaves for last: the bus and X outlive the applications.";
-    };
     launchers = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -517,6 +537,16 @@ in
       type = lib.types.listOf lib.types.path;
       default = [ ];
       description = "Further desktop files to hide from every menu, as store paths.";
+    };
+    iconOverrides = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          source = lib.mkOption { type = lib.types.path; description = "The package's desktop file."; };
+          icon = lib.mkOption { type = lib.types.str; description = "The icon name to show instead."; };
+        };
+      });
+      default = { };
+      description = "Desktop file IDs shown with another icon, in the menu and on the panel.";
     };
     homeDefaults = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
@@ -558,9 +588,8 @@ in
       }
     ];
 
-    environment.systemPackages = [ session logout ] ++ (with pkgs; [
+    environment.systemPackages = [ session logout xfce4-settings xdg-utils ] ++ (with pkgs; [
       xfce4-session
-      xfce4-settings
       xfwm4
       xfce4-panel
       xfce4-whiskermenu-plugin
@@ -572,7 +601,6 @@ in
       mousepad
       ristretto
       libnotify
-      xdg-utils
       desktop-file-utils
       shared-mime-info
       adwaita-icon-theme

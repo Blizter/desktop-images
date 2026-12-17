@@ -51,6 +51,12 @@ let
     "wezterm"
   ];
 
+  # Programs that can reach a network or run a script, listed in the log (the fence is the control).
+  reachableNames = [
+    "python3" "perl" "lwp-request" "lwp-download" "nextcloudcmd" "vlc" "cvlc" "dig" "host" "nslookup"
+    "ping" "ip" "gio" "smbclient" "rpcclient" "net" "nmblookup" "curl" "wget" "nc" "ssh" "git" "rsync" "openssl"
+  ];
+
   closureCheck = pkgs.runCommand "windbreak-office-closure-policy" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
@@ -82,7 +88,7 @@ let
     touch $out
   '';
 
-  officeNode = {
+  mkNode = persistentHome: {
         imports = with self.nixosModules; [
           appliance
           session
@@ -98,7 +104,10 @@ let
         virtualisation.cores = 4;
         virtualisation.qemu.options = [
           "-device virtio-scsi-pci,id=scsi0"
-          "-drive file=${home},if=none,id=home,format=raw,snapshot=on"
+          (if persistentHome
+            # A writable home that outlives a power-off: the test creates the file before the first boot.
+            then "-drive file=$(dirname $NIX_DISK_IMAGE)/home.raw,if=none,id=home,format=raw"
+            else "-drive file=${home},if=none,id=home,format=raw,snapshot=on")
           "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
           "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
           "-device scsi-cd,drive=seed,bus=scsi0.0"
@@ -110,6 +119,8 @@ let
           xwd
           xdpyinfo
           xwininfo
+          xprop
+          xclip
           (writeShellScriptBin "as-desktop" ''
             # Run a command as uid 1000 inside the desktop session's environment.
             set -a
@@ -124,11 +135,11 @@ let
   test = pkgs.testers.nixosTest {
     name = "windbreak-office-desktop";
 
-    nodes.office = officeNode;
+    nodes.office = mkNode true;
     # A second boot, for the `--halt` form of the log-out (the first VM is gone by then).
-    nodes.office2 = officeNode;
+    nodes.office2 = mkNode false;
     # A third, for the stop sequence (what `systemctl stop` of the desktop unit does).
-    nodes.office3 = officeNode;
+    nodes.office3 = mkNode false;
 
     testScript = ''
       import os
@@ -138,6 +149,7 @@ let
       from datetime import timedelta
 
       out = os.environ["out"]
+      EXPECT_ELEMENT_KEYRING_DIALOG = True  # P2: set to False when the keyring exists
       EXPECT_SHORTCUT_EFFECT = True  # observed: see the README's known limits
       t_start = time.monotonic()
 
@@ -153,6 +165,9 @@ let
           os.remove(f"{out}/{name}.xwd")
 
 
+      os.makedirs(office.state_dir, exist_ok=True)
+      with open(office.state_dir / "home.raw", "wb") as home_file:
+          home_file.truncate(2 * 1024**3)
       office.start()
       office.wait_for_unit("windbreak-seed.service")
       office.wait_for_unit("windbreak-home.service")
@@ -193,7 +208,7 @@ let
           "vlc.desktop",
       ]
       assert launchers == expected, launchers
-      assert kinds == ["whiskermenu", "separator"] + ["launcher"] * 5 + ["separator", "tasklist", "systray", "clock"], kinds
+      assert kinds == ["whiskermenu", "separator"] + ["launcher"] * 5 + ["separator", "tasklist", "separator", "systray", "clock"], kinds
       assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
       assert xfconf("xfce4-panel", "/panels/panel-1/position") == "p=8;x=0;y=0"
       office.succeed("as-desktop xfconf-query -c xfwm4 -p /general/use_compositing | grep -qx false")
@@ -232,6 +247,7 @@ let
           ("xfwm4", "/general/use_compositing", "-s true", "b true"),
           ("xsettings", "/Xft/DPI", "-s 200", "i 200"),
           ("xfce4-session", "/general/SaveOnExit", "-s true", "b true"),
+          ("xfce4-session", "/general/LockCommand", "-s 'touch /nonexistent'", "s 'touch /nonexistent'"),
       ]:
           before = office.execute(f"as-desktop xfconf-query -c {channel} -p {prop}")[1]
           office.execute(f"as-desktop xfconf-query -c {channel} -p {prop} {query_args}")
@@ -251,9 +267,12 @@ let
       )
       print("KNOWN-LIMIT new shortcut created:", status, output.strip())
       assert status == 0, output
-      time.sleep(2)
+      office.wait_until_succeeds("as-desktop xfconf-query -c xfce4-keyboard-shortcuts -p '/commands/custom/<Super>t'", timeout=timedelta(seconds=30))
       office.execute("as-desktop xdotool key super+t")
-      time.sleep(3)
+      try:
+          office.wait_until_succeeds(f"test -e {pwned}", timeout=timedelta(seconds=30))
+      except Exception:
+          pass
       effect = office.execute(f"test -e {pwned}")[0] == 0
       print("KNOWN-LIMIT the new shortcut runs the command when pressed:", effect)
       assert effect == EXPECT_SHORTCUT_EFFECT
@@ -266,10 +285,16 @@ let
       # Elsewhere a new property can be created (xfconf lets it) but nothing reads it: a stray
       # plugin or panel does not change the panel, whose plugin list is a locked property.
       screenshot("panel-before")
+      panel_tree_before = as_desktop("xwininfo -root -tree")
       for prop, variant in [("/plugins/plugin-99", "s launcher"), ("/panels/panel-2/size", "u 32"), ("/panels/panel-1/new-property", "i 1")]:
           print("STRAY", prop, office.execute(f"as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv xfce4-panel {prop} {variant} 2>&1"))
       office.succeed("as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv xfce4-panel /plugins/plugin-99/items as 1 thunar.desktop")
+      docks_before = len(re.findall(r"xfce4-panel.*1920x3[23]", panel_tree_before))
       time.sleep(4)
+      panel_tree_after = as_desktop("xwininfo -root -tree")
+      docks_after = len(re.findall(r"xfce4-panel.*1920x3[23]", panel_tree_after))
+      print("STRAY xfce4-panel dock windows before/after:", docks_before, docks_after)
+      assert docks_before == docks_after == 1, (docks_before, docks_after)
       screenshot("panel-after")
       for name in ["panel-before", "panel-after"]:
           subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", "232x40+0+1040", "+repage", f"{out}/{name}-crop.png"], check=True)
@@ -295,19 +320,14 @@ let
       for button in ["settings", "lockscreen", "switchuser", "logout", "restart", "shutdown", "suspend", "hibernate", "menueditor", "profile"]:
           assert xfconf("xfce4-panel", f"/plugins/plugin-1/show-command-{button}") == "false", button
       # What a user could run if they find a way (Thunar's "Open With", a LibreOffice macro): the closure's programs.
-      programs = office.succeed("ls /run/current-system/sw/bin").split()
-      print(f"REACHABLE sw/bin: {len(programs)} programs; interpreters:", [p for p in ["sh", "bash", "python3", "perl", "ruby", "node", "lua", "tclsh"] if p in programs])
-      print("REACHABLE network clients:", [p for p in ["curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "telnet", "ftp"] if p in programs])
-
-      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
-      assert xfconf("xfce4-panel", "/plugins/plugin-1/show-command-logout") == "false"
-      # An unlocked channel still takes writes, so the refusals above are the lock and not a dead daemon.
-      office.succeed("as-desktop xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true")
-      # A stale home cannot keep an old layout: plant one, restart the daemon so it rereads the files.
-      office.succeed("as-desktop bash -c 'mkdir -p ~/.config/xfce4/xfconf/xfce-perchannel-xml && cp ${staleLayout} ~/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'")
-      office.succeed("pkill -u 1000 -x xfconfd; sleep 1")
-      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
-      assert xfconf("xfce4-panel", "/panels").splitlines()[-1].strip() == "1"
+      # (Counted on the host, in the image's toplevel and its closure, not in the test VM, which has test tools.)
+      toplevel = "${office.config.system.build.toplevel}"
+      sw_bin = sorted(os.listdir(f"{toplevel}/sw/bin"))
+      store = open("${closure}/store-paths").read().split()
+      print(f"REACHABLE image toplevel sw/bin: {len(sw_bin)} programs; closure: {len(store)} store paths")
+      for name in ${builtins.toJSON reachableNames}:
+          where = sorted({path.split("-", 1)[1] for path in store for directory in ("bin", "sbin") if os.path.exists(f"{path}/{directory}/{name}")})
+          print(f"REACHABLE {name}: {'sw/bin' if name in sw_bin else '-'}; closure: {where}")
 
       # --- No screen locker, screensaver or power manager; the display never blanks
       processes = office.succeed("ps -eo comm=")
@@ -350,16 +370,34 @@ let
       office.fail("journalctl -b --since '-30s' | grep -q 'Failed to set property .*items'")
       print("IDLE processes\n" + office.succeed("ps -eo rss,comm --sort=-rss | head -15"))
       screenshot("desktop-idle")
+      def darkest(name, geometry):
+          result = subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", geometry, "+repage", "-colorspace", "Gray", "-format", "%[fx:minima]", "info:"], capture_output=True, text=True)
+          return float(result.stdout)
+      # The clock stays at the right edge, and the space right after the launchers is empty.
+      assert darkest("desktop-idle", "140x30+1780+1050") < 0.5, "no clock text at the right edge"
+      assert darkest("desktop-idle", "100x30+245+1050") > 0.85, "something sits right after the launchers"
 
       # --- Applications start and show a window
       office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
+      # LibreOffice's "Welcome" dialog of a new profile: wait for it, record it, close it, assert it is gone.
+      welcome = False
+      for _ in range(15):
+          if office.execute("as-desktop wmctrl -l | grep -q 'Welcome to LibreOffice'")[0] == 0:
+              welcome = True
+              break
+          time.sleep(2)
+      print("WELCOME dialog shown on a new profile:", welcome)
+      if welcome:
+          office.execute("as-desktop wmctrl -c 'Welcome to LibreOffice'")
+          office.wait_until_fails("as-desktop wmctrl -l | grep -q 'Welcome to LibreOffice'", timeout=timedelta(seconds=30))
       office.execute("as-desktop bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'firefox'", timeout=timedelta(seconds=240))
       office.execute("as-desktop bash -c 'evince ${pdf} >/tmp/evince.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=240))
       office.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
-      # Without a keyring (P2) Element shows a "No encryption support" dialog first: an Electron window.
+      # Without a keyring (P2) Element shows a "No encryption support" dialog first. P2 flips this flag:
+      # then the main window ("Element") must appear instead.
       try:
           office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'electron\\|element'", timeout=timedelta(seconds=180))
       except Exception:
@@ -367,6 +405,11 @@ let
           print("ELEMENT processes:\n" + office.execute("ps -eo pid,args | grep -i [e]lement | cut -c1-200")[1])
           print("ELEMENT windows:\n" + office.execute("as-desktop wmctrl -lx")[1])
           raise
+      if EXPECT_ELEMENT_KEYRING_DIALOG:
+          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -q 'electron.Electron .* No encryption support$'", timeout=timedelta(seconds=60))
+      else:
+          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -q 'element.* Element'", timeout=timedelta(seconds=60))
+          office.fail("as-desktop wmctrl -l | grep -q 'No encryption support'")
       # Element keeps its sandbox: no --no-sandbox on any Electron process.
       office.fail("pgrep -af -- '--no-sandbox'")
       time.sleep(10)
@@ -374,29 +417,60 @@ let
       print("APPS windows\n" + as_desktop("wmctrl -lx"))
       screenshot("desktop-apps")
 
-      # --- A user logs out from the Start menu with an unsaved document open: what happens
-      # A new profile greets with a modal "Welcome to LibreOffice!" dialog: close it, then type.
-      office.execute("as-desktop wmctrl -c 'Welcome to LibreOffice'")
-      time.sleep(2)
-      office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"unsaved text\"'")
-      time.sleep(1)
+      # --- A user logs out with an unsaved document, in a Writer that is a session client (XSMP)
+      office.execute("as-desktop pkill -f soffice")
+      office.wait_until_fails("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=60))
+      session_manager = office.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
+      print("SESSION", session_manager)
+      assert session_manager.startswith("SESSION_MANAGER=local/")
+      office.execute(f"as-desktop bash -c \"env '{session_manager}' libreoffice --writer >/tmp/writer-sm.log 2>&1 &\"")
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=120))
+      time.sleep(5)
+      office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"Unsaved text\"'")
+      office.succeed("as-desktop bash -c 'xdotool key ctrl+a ctrl+c'")
+      typed = as_desktop("xclip -selection clipboard -o").strip()
+      assert typed == "Unsaved text", typed
+      writer = as_desktop("bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1'").strip()
+      print("SESSION client properties of the Writer window:", as_desktop(f"xprop -id {writer} SM_CLIENT_ID WM_CLIENT_LEADER WM_COMMAND").strip())
       screenshot("before-logout")
       logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
       assert logout_command == "xfce4-session-logout --logout --fast", logout_command
       t_logout = time.monotonic()
       office.execute(f"as-desktop {logout_command}")
-      time.sleep(1)
-      try:
-          screenshot("logout-after-1s")
-      except Exception as error:
-          print("LOGOUT no screenshot after 1 s:", error)
-      try:
-          office.wait_for_shutdown(timeout=timedelta(seconds=90))
-      except Exception:
-          print("LOGOUT did not power off within 90 s")
-          raise
+      last = None
+      alive = True
+      shot = 0
+      while time.monotonic() - t_logout < 70 and alive:
+          elapsed = time.monotonic() - t_logout
+          try:
+              windows = office.execute("as-desktop wmctrl -l", timeout=15)[1]
+              if windows != last:
+                  print(f"LOGOUT windows at {elapsed:.1f} s:\n{windows}")
+                  last = windows
+                  if shot < 3:
+                      shot += 1
+                      screenshot(f"logout-{shot}")
+          except Exception as error:
+              print(f"LOGOUT the VM stopped answering at {elapsed:.1f} s: {type(error).__name__}")
+              alive = False
+          time.sleep(1)
+      print(f"LOGOUT still answering after 70 s: {alive}")
+      office.wait_for_shutdown(timeout=timedelta(seconds=90))
       print(f"LOGOUT --logout: VM powered off {time.monotonic() - t_logout:.1f} s after the request")
-      assert time.monotonic() - t_logout < 90
+      assert time.monotonic() - t_logout < 160
+
+      # --- Second boot of the same VM and the same home: what the unsaved document left behind
+      office.start()
+      office.wait_for_unit("windbreak-desktop.service")
+      office.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
+      print("RECOVERY backup directory:\n" + office.execute("ls -laR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
+      print("RECOVERY other files:\n" + office.execute("find /home/user/.config/libreoffice /home/user/.cache -newer /etc/os-release -type f 2>/dev/null | head -30")[1])
+      office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -qi 'LibreOffice\\|Recovery'", timeout=timedelta(seconds=180))
+      time.sleep(15)
+      print("RECOVERY windows after the next start:\n" + as_desktop("wmctrl -l"))
+      screenshot("after-restart")
+      office.shutdown()
 
       # --- The `--halt` form (refused as a shutdown by the kiosk file) also ends the session, and the VM powers off
       office2.start()

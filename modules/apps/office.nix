@@ -50,6 +50,12 @@ let
       find "$out" -type f -exec remove-references-to -t ${pkgs.appstream} '{}' +
     '';
   });
+  # VLC without samba (its smbclient and rpcclient) and without libbluray's Java: no network
+  # file-share client in the closure, no JRE for discs.
+  vlc = pkgs.vlc.override {
+    samba = pkgs.emptyDirectory;
+    libbluray-full = pkgs.libbluray;
+  };
   libreoffice = pkgs.libreoffice;
   officeFiles = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" = "writer.desktop";
@@ -93,6 +99,11 @@ in
       "startcenter"
       "xsltfilter"
     ] ++ [ "${evince}/share/applications/org.gnome.Evince-previewer.desktop" ];
+    # The panel and menu show a folder, not Thunar's own cabinet logo.
+    windbreak.desktop.iconOverrides."thunar.desktop" = {
+      source = "${pkgs.thunar}/share/applications/thunar.desktop";
+      icon = "folder";
+    };
     # What today's image gets from the Nextcloud package: the client starts with the session.
     windbreak.desktop.autostart."com.nextcloud.desktopclient.nextcloud" = ''
       [Desktop Entry]
@@ -112,6 +123,7 @@ in
       <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
       <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
       <item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+      <item oor:path="/org.openoffice.Setup/Product"><prop oor:name="ooSetupLastVersion" oor:op="fuse"><value>${lib.versions.majorMinor libreoffice.version}</value></prop></item>
       <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseOpenCL" oor:op="fuse"><value>false</value></prop></item>
       </oor:items>
     '';
@@ -120,7 +132,7 @@ in
       libreoffice
       element
       nextcloud
-      pkgs.vlc
+      vlc
       evince
     ];
 
