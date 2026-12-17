@@ -165,8 +165,52 @@ let
       assert not failures, failures
     '';
   };
+
+  # A home that already holds a LibreOffice profile whose registrymodifications.xcu is broken (a power
+  # cut in the middle of its write leaves one): empty, or not XML.
+  brokenHome = name: content: pkgs.runCommand "windbreak-home-${name}" {
+    nativeBuildInputs = [ pkgs.e2fsprogs pkgs.fakeroot ];
+  } ''
+    mkdir -p tree/.config/libreoffice/4/user
+    printf '%s' ${pkgs.lib.escapeShellArg content} >tree/.config/libreoffice/4/user/registrymodifications.xcu
+    truncate -s 256M $out
+    fakeroot sh -c 'chown -R 1000:1000 tree && mke2fs -q -t ext4 -L windbreak-home -E root_owner=1000:1000 -d tree $out'
+  '';
+
+  xcu = pkgs.testers.nixosTest {
+    name = "windbreak-session-xcu";
+    nodes = pkgs.lib.genAttrs [ "empty" "garbage" ] (kind: { lib, ... }: {
+      imports = [ (mkNodeWith { persistentHome = false; memory = 4096; cores = 2; seedDisc = seedFor "xcu-seed" "" true; }) ];
+      # The node's home disk is the prepared one (replaces the blank 2 GiB one of mkNodeWith).
+      virtualisation.qemu.options = lib.mkForce [
+        "-device virtio-scsi-pci,id=scsi0"
+        "-drive file=${brokenHome kind (if kind == "empty" then "" else "garbage: a power cut, not xml <<<")},if=none,id=home,format=raw,snapshot=on"
+        "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
+        "-drive file=${seedFor "xcu-seed-${kind}" "" true}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+        "-device scsi-cd,drive=seed,bus=scsi0.0"
+      ];
+    });
+    testScript = ''
+      from datetime import timedelta
+      start_all()
+      for machine in [empty, garbage]:
+          machine.wait_for_unit("windbreak-desktop.service")
+          machine.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=240))
+          xcu = machine.succeed("cat /home/user/.config/libreoffice/4/user/registrymodifications.xcu")
+          print(machine.name, "profile:\n" + xcu)
+          assert 'oor:name="Enabled"' in xcu and "AutoSave" in xcu, xcu
+          assert '<prop oor:name="TimeIntervall" oor:op="fuse"><value>1</value>' in xcu, xcu
+          machine.succeed("test -e /home/user/.config/libreoffice/4/user/registrymodifications.xcu.broken")
+          print(machine.name, "moved aside:", machine.succeed("ls -l /home/user/.config/libreoffice/4/user/"))
+          machine.succeed("systemctl is-active windbreak-desktop.service")
+          journal = machine.succeed("journalctl -u windbreak-desktop.service --no-pager -o cat | grep windbreak-xcu-defaults")
+          print(machine.name, "said:", journal)
+          assert "moved to" in journal, journal
+    '';
+  };
 in
 {
+  session-xcu = xcu;
   session-failclosed = failclosed;
   session-dataplane = dataplane;
 }
