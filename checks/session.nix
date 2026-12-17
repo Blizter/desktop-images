@@ -253,17 +253,12 @@ let
       time.sleep(16)  # the seat stays with a login for 15 s (seat takeover patch)
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
       time.sleep(4)
-      # CPU of the streaming parts over the window in which a window is dragged over the screen
-      # (the encoder has something to do): clock ticks from /proc, before and after.
-      ticks_before, t_before = cpu_ticks(streaming), time.monotonic()
+      # The window is dragged over the screen while the client streams (the encoder has something to
+      # do). The probe's session is short, so the CPU of the encoder is measured in browser.nix.
       for step in range(24):
           streaming.execute(f"as-desktop wmctrl -r Nextcloud -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},900,600")
           time.sleep(0.3)
-      ticks_after, t_after = cpu_ticks(streaming), time.monotonic()
       print("STREAM top while one client streams\n" + streaming.succeed("top -b -n 1 -w 200 | head -16"))
-      for name, after in ticks_after.items():
-          if name in ticks_before:
-              print(f"STREAM CPU {name}: {(after - ticks_before[name]) / 100 / (t_after - t_before) * 100:.0f} % of one CPU over {t_after - t_before:.0f} s, a window dragged over the screen")
       print("STREAM free -m with one client\n" + streaming.succeed("free -m"))
       streaming.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=60))
       print("PROBE stderr\n" + streaming.succeed("cat /tmp/probe.err"))
