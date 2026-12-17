@@ -1,0 +1,115 @@
+# A test VM that boots profiles/office.nix the way the operator starts a session: a settings disc
+# in windbreak's format and a second disk labelled by serial `incus_home`. Shared by the desktop
+# and session tests. Returns `persistentHome: nixosModule`.
+#
+# Test-only additions (none is in the image): a stand-in identity provider on https://localhost:9443
+# (Kyber fetches the realm's keys over https when it starts, and the session ends if it cannot),
+# the tools the scripts drive the session with, and the session-end time the unit hands the hook.
+{ self, pkgs }:
+
+let
+  inherit (import ./fixtures.nix { inherit pkgs; }) mkSeed idp idpServer;
+
+  seed = mkSeed "windbreak-office-seed" ''
+    HOME=/home/user
+    KYBER_OIDC_ISSUER=https://localhost:9443/realms/test
+    KYBER_OIDC_CLIENT_ID=windbreak-desktop
+    KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject
+    KYBER_TLS_CERT=/run/kyber-tls/tls.crt
+    KYBER_TLS_KEY=/run/kyber-tls/tls.key
+    WINDBREAK_SESSION_END=2099-01-01T00:00:00Z
+  '';
+
+  # A sparse 2 GiB home: LibreOffice's and Firefox's profiles do not fit the contract test's 16 MiB.
+  home = pkgs.runCommand "windbreak-office-empty-home" { } ''
+    truncate -s 2G $out
+  '';
+in
+{
+  inherit seed idp;
+  mkNode = persistentHome: {
+    imports = with self.nixosModules; [
+      appliance
+      session
+      image-incus-vm
+      desktop-xfce
+      kyber
+      device-laptop
+      apps-office
+      ../profiles/office.nix
+    ];
+    virtualisation.graphics = false;
+    virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
+    virtualisation.memorySize = 6144;
+    virtualisation.cores = 4;
+    virtualisation.qemu.options = [
+      "-device virtio-scsi-pci,id=scsi0"
+      (if persistentHome
+        # A writable home that outlives a power-off: the test creates the file before the first boot.
+        then "-drive file=$(dirname $NIX_DISK_IMAGE)/home.raw,if=none,id=home,format=raw"
+        else "-drive file=${home},if=none,id=home,format=raw,snapshot=on")
+      "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
+      "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+      "-device scsi-cd,drive=seed,bus=scsi0.0"
+    ];
+
+    security.pki.certificateFiles = [ "${idp}/ca.crt" ];
+    systemd.services.windbreak-test-idp = {
+      description = "Test stand-in for the realm's identity provider";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "windbreak-desktop.service" ];
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${idpServer} ${idp}";
+    };
+
+    # Test tools only; none of them is in the image.
+    environment.systemPackages = with pkgs; [
+      xdotool
+      wmctrl
+      xwd
+      xdpyinfo
+      xwininfo
+      xprop
+      xclip
+      openssl
+      (writeShellScriptBin "fetch" ''
+        # curl stand-in (the appliance forbids curl in the system path): fetch [-o FILE] [-H 'Name: value'] [-u user:pass] URL
+        # Prints the HTTP status; certificates are not verified (the test compares them itself).
+        exec ${python3}/bin/python3 - "$@" <<'PY'
+        import base64, ssl, sys, urllib.error, urllib.request
+        args, out, headers = sys.argv[1:], None, {}
+        url = args.pop()
+        while args:
+            flag = args.pop(0)
+            if flag == "-o":
+                out = args.pop(0)
+            elif flag == "-H":
+                name, _, value = args.pop(0).partition(": ")
+                headers[name] = value
+            elif flag == "-u":
+                headers["Authorization"] = "Basic " + base64.b64encode(args.pop(0).encode()).decode()
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), context=context, timeout=20) as answer:
+                status, body = answer.status, answer.read()
+        except urllib.error.HTTPError as error:
+            status, body = error.code, error.read()
+        if out:
+            open(out, "wb").write(body)
+        print(status)
+        PY
+      '')
+      libsecret
+      pulseaudio
+      (writeShellScriptBin "as-desktop" ''
+        # Run a command as uid 1000 inside the desktop session's environment.
+        set -a
+        . /run/windbreak-desktop/session.env
+        set +a
+        HOME=/home/user
+        exec ${pkgs.util-linux}/bin/runuser -u lab-admin -- "$@"
+      '')
+    ];
+  };
+}

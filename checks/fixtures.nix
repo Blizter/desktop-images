@@ -2,7 +2,8 @@
 { pkgs }:
 
 let
-  seed = pkgs.runCommand "windbreak-spike-seed" {
+  # The operator's settings disc. `sessionEnv` is the content of /etc/windbreak/session.env.
+  mkSeed = name: sessionEnv: pkgs.runCommand name {
     nativeBuildInputs = [
       pkgs.cdrkit
       pkgs.openssl
@@ -19,12 +20,7 @@ let
     printf 'lab-admin:x:1000:1000:Lab Admin:/home/user:/bin/bash\n' >$out/passwd
     printf 'lab-admin:x:1000:\n' >$out/group
     cat >$out/session.env <<'EOF'
-    HOME=/home/user
-    KYBER_OIDC_ISSUER=https://id.invalid/realms/test
-    KYBER_OIDC_CLIENT_ID=windbreak-desktop
-    KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject
-    KYBER_TLS_CERT=/run/kyber-tls/tls.crt
-    KYBER_TLS_KEY=/run/kyber-tls/tls.key
+    ${sessionEnv}
     EOF
     python3 - "$out" <<'PY'
     import base64, json, pathlib, sys
@@ -63,10 +59,93 @@ let
     genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
   '';
 
+  defaultEnv = ''
+    HOME=/home/user
+    KYBER_OIDC_ISSUER=https://id.invalid/realms/test
+    KYBER_OIDC_CLIENT_ID=windbreak-desktop
+    KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject
+    KYBER_TLS_CERT=/run/kyber-tls/tls.crt
+    KYBER_TLS_KEY=/run/kyber-tls/tls.key
+  '';
+  seed = mkSeed "windbreak-spike-seed" defaultEnv;
+
   emptyHome = pkgs.runCommand "windbreak-spike-empty-home" { } ''
     dd if=/dev/zero of=$out bs=1M count=16 status=none
   '';
+
+  # A stand-in for the realm's identity provider, for a session that starts Kyber with OIDC (it
+  # fetches the realm's keys over https when it starts): a CA, a certificate for localhost, a
+  # signing key, the discovery and key documents under /realms/test, and one token for the subject
+  # the session lets in (what a signed-in client presents).
+  idp = pkgs.runCommand "windbreak-test-idp" {
+    nativeBuildInputs = [ (pkgs.python3.withPackages (python: [ python.cryptography ])) ];
+  } ''
+    mkdir -p $out/www/realms/test/.well-known
+    python3 - $out <<'PY'
+    import base64, datetime, json, pathlib, sys
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+    from cryptography.x509.oid import NameOID
+
+    out = pathlib.Path(sys.argv[1])
+    issuer = "https://localhost:9443/realms/test"
+    b64 = lambda data: base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+    before = datetime.datetime(2020, 1, 1)
+    after = datetime.datetime(2099, 1, 1)
+
+    def name(common):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common)])
+
+    def pem_key(key):
+        return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca = (x509.CertificateBuilder().subject_name(name("windbreak test CA")).issuer_name(name("windbreak test CA"))
+          .public_key(ca_key.public_key()).serial_number(1).not_valid_before(before).not_valid_after(after)
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+          .sign(ca_key, hashes.SHA256()))
+    server_key = ec.generate_private_key(ec.SECP256R1())
+    server = (x509.CertificateBuilder().subject_name(name("localhost")).issuer_name(ca.subject)
+              .public_key(server_key.public_key()).serial_number(2).not_valid_before(before).not_valid_after(after)
+              .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+              .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+              .sign(ca_key, hashes.SHA256()))
+    (out / "ca.crt").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    (out / "server.crt").write_bytes(server.public_bytes(serialization.Encoding.PEM))
+    (out / "server.key").write_bytes(pem_key(server_key))
+
+    signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    numbers = signing.public_key().public_numbers()
+    jwk = {"kty": "RSA", "kid": "test", "use": "sig", "alg": "RS256",
+           "n": b64(numbers.n.to_bytes(256, "big")), "e": b64(numbers.e.to_bytes(3, "big"))}
+    www = out / "www/realms/test"
+    (www / "jwks.json").write_text(json.dumps({"keys": [jwk]}))
+    (www / ".well-known/openid-configuration").write_text(json.dumps({"issuer": issuer, "jwks_uri": issuer + "/jwks.json"}))
+    header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "test"}).encode())
+    claims = b64(json.dumps({"iss": issuer, "sub": "test-subject", "aud": "windbreak-desktop", "azp": "windbreak-desktop",
+                             "iat": 1767225600, "exp": 4070908800}).encode())
+    signature = signing.sign(f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    (out / "token").write_text(f"{header}.{claims}.{b64(signature)}")
+    PY
+  '';
+
+  idpServer = pkgs.writeText "windbreak-test-idp.py" ''
+    import http.server, ssl, sys
+    root = sys.argv[1]
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=root + "/www", **kwargs)
+        def guess_type(self, path):
+            return "application/json"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 9443), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(root + "/server.crt", root + "/server.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
+  '';
 in
 {
-  inherit seed emptyHome;
+  inherit seed emptyHome mkSeed idp idpServer;
 }

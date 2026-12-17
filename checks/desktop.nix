@@ -4,15 +4,10 @@
 { self, pkgs }:
 
 let
-  inherit (import ./fixtures.nix { inherit pkgs; }) seed;
+  inherit (import ./nodes.nix { inherit self pkgs; }) mkNode;
   office = self.nixosConfigurations.office;
   policy = office.config.windbreak.policy;
   closure = pkgs.closureInfo { rootPaths = [ office.config.system.build.toplevel ]; };
-
-  # A sparse 2 GiB home: LibreOffice's and Firefox's profiles do not fit the contract test's 16 MiB.
-  home = pkgs.runCommand "windbreak-office-empty-home" { } ''
-    truncate -s 2G $out
-  '';
 
   # A tiny PDF for Evince. Its cross-reference table is deliberately absent: poppler rebuilds it.
   pdf = pkgs.writeText "windbreak-test.pdf" ''
@@ -88,50 +83,6 @@ let
     touch $out
   '';
 
-  mkNode = persistentHome: {
-        imports = with self.nixosModules; [
-          appliance
-          session
-          image-incus-vm
-          desktop-xfce
-          device-laptop
-          apps-office
-          ../profiles/office.nix
-        ];
-        virtualisation.graphics = false;
-        virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
-        virtualisation.memorySize = 6144;
-        virtualisation.cores = 4;
-        virtualisation.qemu.options = [
-          "-device virtio-scsi-pci,id=scsi0"
-          (if persistentHome
-            # A writable home that outlives a power-off: the test creates the file before the first boot.
-            then "-drive file=$(dirname $NIX_DISK_IMAGE)/home.raw,if=none,id=home,format=raw"
-            else "-drive file=${home},if=none,id=home,format=raw,snapshot=on")
-          "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
-          "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
-          "-device scsi-cd,drive=seed,bus=scsi0.0"
-        ];
-        # Test tools only; none of them is in the image.
-        environment.systemPackages = with pkgs; [
-          xdotool
-          wmctrl
-          xwd
-          xdpyinfo
-          xwininfo
-          xprop
-          xclip
-          (writeShellScriptBin "as-desktop" ''
-            # Run a command as uid 1000 inside the desktop session's environment.
-            set -a
-            . /run/windbreak-desktop/session.env
-            set +a
-            HOME=/home/user
-            exec ${pkgs.util-linux}/bin/runuser -u lab-admin -- "$@"
-          '')
-        ];
-      };
-
   test = pkgs.testers.nixosTest {
     name = "windbreak-office-desktop";
 
@@ -149,7 +100,7 @@ let
       from datetime import timedelta
 
       out = os.environ["out"]
-      EXPECT_ELEMENT_KEYRING_DIALOG = True  # P2: set to False when the keyring exists
+      EXPECT_ELEMENT_KEYRING_DIALOG = False  # the keyring (windbreak.desktop.hooks.keyring) opens without a prompt
       EXPECT_SHORTCUT_EFFECT = True  # observed: see the README's known limits
       t_start = time.monotonic()
 
@@ -404,8 +355,8 @@ let
       office.execute("as-desktop bash -c 'xdg-open ${pdf} >/tmp/xdg-open.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=60))
       office.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
-      # Without a keyring (P2) Element shows a "No encryption support" dialog first. P2 flips this flag:
-      # then the main window ("Element") must appear instead.
+      # Without a keyring Element shows a "No encryption support" dialog; with it, the main window
+      # ("Element") appears instead.
       try:
           office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'electron\\|element'", timeout=timedelta(seconds=180))
       except Exception:
@@ -425,68 +376,6 @@ let
       print("APPS windows\n" + as_desktop("wmctrl -lx"))
       screenshot("desktop-apps")
 
-      # --- A user logs out with an unsaved document, in a Writer that is a session client (XSMP)
-      office.execute("as-desktop pkill -f '[s]office'")
-      office.wait_until_fails("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=60))
-      session_manager = office.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
-      print("SESSION", session_manager)
-      assert session_manager.startswith("SESSION_MANAGER=local/")
-      def session_clients():
-          status, output = office.execute("as-desktop busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager ListClients 2>&1")
-          print("SESSION ListClients:", status, output.strip()[:300])
-          return int(output.split()[1]) if status == 0 and output.split()[:1] == ["ao"] else None
-      print("SESSION manager interface:\n" + office.execute("as-desktop busctl --user introspect org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager 2>&1 | head -40")[1])
-      clients_before = session_clients()
-      office.execute(f"as-desktop bash -c \"env '{session_manager}' libreoffice --writer >/tmp/writer-sm.log 2>&1 &\"")
-      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=120))
-      time.sleep(5)
-      office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"Unsaved text\"'")
-      office.succeed("as-desktop bash -c 'xdotool key ctrl+a ctrl+c'")
-      typed = as_desktop("xclip -selection clipboard -o").strip()
-      assert typed == "Unsaved text", typed
-      writer = as_desktop("bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1'").strip()
-      clients_after = session_clients()
-      print("SESSION clients before/after starting Writer with SESSION_MANAGER:", clients_before, clients_after)
-      print("SESSION client properties of the Writer window:", as_desktop(f"xprop -id {writer} SM_CLIENT_ID WM_CLIENT_LEADER WM_COMMAND").strip())
-      screenshot("before-logout")
-      logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
-      assert logout_command == "xfce4-session-logout --logout --fast", logout_command
-      # OBSERVED (README): Writer is not an XSMP client here (the session manager's client list does
-      # not grow, the window has no SM_CLIENT_ID), so Xfce sends it no save request. If a later
-      # LibreOffice registers, the next assertion fails: then the log-out may hold on a dialog.
-      assert clients_before is not None and clients_after == clients_before, (clients_before, clients_after)
-      t_logout = time.monotonic()
-      office.execute(f"as-desktop {logout_command}")
-      # The log-out is not held by any dialog: the desktop is gone and the VM is shutting down within seconds
-      # (the VM's own shell stops answering at the start of the power-off).
-      stopped_at = None
-      while time.monotonic() - t_logout < 30:
-          try:
-              office.execute("as-desktop wmctrl -l", timeout=15)
-          except Exception as error:
-              stopped_at = time.monotonic() - t_logout
-              print(f"LOGOUT the VM stopped answering at {stopped_at:.1f} s: {type(error).__name__}")
-              break
-          time.sleep(0.5)
-      assert stopped_at is not None and stopped_at < 10, stopped_at
-      office.wait_for_shutdown(timeout=timedelta(seconds=90))
-      print(f"LOGOUT --logout: VM powered off {time.monotonic() - t_logout:.1f} s after the request")
-      assert time.monotonic() - t_logout < 90
-
-      # --- Second boot of the same VM and the same home: the unsaved text left nothing behind
-      office.start()
-      office.wait_for_unit("windbreak-desktop.service")
-      office.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
-      backup = office.execute("ls -A /home/user/.config/libreoffice/4/user/backup 2>&1")
-      print("RECOVERY backup directory:", backup)
-      assert backup[0] != 0 or backup[1].strip() == "", backup
-      office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
-      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
-      time.sleep(10)
-      windows = as_desktop("wmctrl -l")
-      print("RECOVERY windows after the next start:\n" + windows)
-      assert "Recovery" not in windows and "Unsaved" not in windows, windows
-      screenshot("after-restart")
       office.shutdown()
 
       # --- The `--halt` form (refused as a shutdown by the kiosk file) also ends the session, and the VM powers off

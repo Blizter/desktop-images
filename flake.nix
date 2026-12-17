@@ -38,6 +38,10 @@
         session = import ./modules/session;
         image-incus-vm = import ./modules/image/incus-vm.nix;
         desktop-xfce = import ./modules/desktop/xfce.nix;
+        kyber = {
+          imports = [ ./modules/kyber.nix ];
+          windbreak.kyber.package = lib.mkDefault kyberParts.kyber;
+        };
         device-laptop = import ./modules/device/laptop.nix;
         apps-office = import ./modules/apps/office.nix;
       };
@@ -60,6 +64,7 @@
             session
             image-incus-vm
             desktop-xfce
+            kyber
             device-laptop
             apps-office
             ./profiles/office.nix
@@ -121,6 +126,7 @@
             }).kyberScope.smoke;
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
+        // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
       );
     };
 }

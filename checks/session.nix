@@ -1,0 +1,345 @@
+# The streaming session (P2): profiles/office.nix booted as the operator starts it, with Kyber,
+# the keyring, the session-end warning and the stop sequence. Two VMs: `streaming` ends its
+# session with the menu's log-out, `stopping` with `systemctl stop` of the desktop unit (the
+# operator's path at the idle and maximum-duration limits). Both end with unsaved Writer text,
+# and the test asserts what a user gets back at the next start.
+#
+# Assertions that the first run of a new check taught us are noted where they are. A failed check
+# does not end the script: they are collected and fail it at the end, so one run reports them all.
+{ self, pkgs }:
+
+let
+  inherit (import ./nodes.nix { inherit self pkgs; }) mkNode idp;
+  kyber = self.nixosConfigurations.office.config.windbreak.kyber.package;
+  sessionEnd = self.nixosConfigurations.office.config.windbreak.desktop.hooks.sessionEnd;
+
+  test = pkgs.testers.nixosTest {
+    name = "windbreak-session";
+
+    nodes.streaming = mkNode true;
+    nodes.stopping = mkNode true;
+
+    testScript = ''
+      import json
+      import os
+      import re
+      import subprocess
+      import time
+      from datetime import timedelta
+
+      out = os.environ["out"]
+      machines = [streaming, stopping]
+      failures = []
+      t0 = time.monotonic()
+
+
+      def check(label, condition, detail=""):
+          print(f"CHECK {'ok  ' if condition else 'FAIL'} {label}" + (f": {detail}" if detail else ""), flush=True)
+          if not condition:
+              failures.append(label)
+
+
+      def as_desktop(machine, command, **kwargs):
+          return machine.succeed(f"as-desktop {command}", **kwargs)
+
+
+      def screenshot(machine, name):
+          machine.succeed(f"as-desktop xwd -root -silent -out /run/windbreak-desktop/{name}.xwd")
+          machine.copy_from_machine(f"/run/windbreak-desktop/{name}.xwd", "")
+          subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.xwd", f"{out}/{name}.png"], check=True)
+          os.remove(f"{out}/{name}.xwd")
+
+
+      def boot(machine, first):
+          if first:
+              os.makedirs(machine.state_dir, exist_ok=True)
+              with open(machine.state_dir / "home.raw", "wb") as home_file:
+                  home_file.truncate(2 * 1024**3)
+          machine.start()
+
+
+      def wait_session(machine):
+          machine.wait_for_unit("windbreak-desktop.service")
+          machine.wait_until_succeeds("test -s /run/windbreak-desktop/session.env", timeout=timedelta(seconds=120))
+          machine.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
+          machine.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+
+
+      for machine in machines:
+          boot(machine, True)
+      for machine in machines:
+          machine.wait_for_unit("windbreak-seed.service")
+          machine.wait_for_unit("windbreak-home.service")
+      wait_session(streaming)
+      wait_session(stopping)
+
+      # ---------------------------------------------------------------- the streaming server
+      kyber_dir = "${kyber}"
+      streaming.wait_until_succeeds("ss -ltn | grep -q ':8443 '", timeout=timedelta(seconds=120))
+      streaming.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=60))
+      streaming.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -qx 200", timeout=timedelta(seconds=60))
+      print(f"TIME test VM start to a served web client and agent: {time.monotonic() - t0:.1f} s")
+      print("UNIT log\n" + streaming.succeed("journalctl -u windbreak-desktop.service -b --no-pager -o short-monotonic | tail -60"))
+      print("PROCESSES\n" + streaming.succeed("ps -eo pid,user,pcpu,rss,args --sort=-rss | grep -E 'ky|pulse|session-agent|Xorg|gnome-keyring' | grep -v grep | cut -c1-220"))
+
+      def pid_of(machine, name):
+          status, output = machine.execute(f"pgrep -x {name} | head -1")
+          return output.strip()
+
+      kycontroller = pid_of(streaming, "kycontroller")
+      check("kycontroller runs", kycontroller != "")
+      check("kycontroller runs as uid 1000", streaming.execute(f"test $(ps -o uid= -p {kycontroller} | tr -d ' ') = 1000")[0] == 0)
+      check("kyavserver runs (started by kycontroller's watchdog)", pid_of(streaming, "kyavserver") != "")
+      check("pulseaudio runs", pid_of(streaming, "pulseaudio") != "")
+      check("the agent runs", streaming.execute("pgrep -f windbreak-session-agent")[0] == 0)
+      kynput = pid_of(streaming, "kynputserver")
+      print("kynputserver with no client connected:", kynput or "not running (Kyber starts it with a client)")
+
+      # What kycontroller was given: read from the unit's private /tmp.
+      config = streaming.succeed(f"cat /proc/{kycontroller}/root/tmp/kyber/kyber_config.toml")
+      print("KYBER config\n" + config)
+      for line in [
+          'encoder = "x264"',
+          'grab_backend = "xcb"',
+          "port = 8443",
+          'tls_cert = "/run/kyber-tls/tls.crt"',
+          'tls_key = "/run/kyber-tls/tls.key"',
+          'webclient = "${kyber}/share/kyber/webclient"',
+          "multi_client = false",
+          "tray = false",
+          "trusted_origins = []",
+          "same_site = true",
+          'issuer = "https://localhost:9443/realms/test"',
+          'client_id = "windbreak-desktop"',
+          'audience = "windbreak-desktop"',
+          'identity_claim = "sub"',
+          'allowed_identifiers = ["test-subject"]',
+          "clipboard_allow_copy = false",
+          "clipboard_allow_paste = false",
+      ]:
+          check(f"config has {line}", line in config.splitlines())
+      for section in ["kycontroller.auth.basic", "kycontroller.auth.jwt"]:
+          check(f"{section} is disabled", re.search(rf"\[{re.escape(section)}\]\nenabled = false\n", config) is not None)
+      check("kycontroller.auth.oidc is enabled", re.search(r"\[kycontroller.auth.oidc\]\nenabled = true\n", config) is not None)
+      check("the config is private (mode 600 or 700 only)", streaming.execute(f"test $(stat -c %a /proc/{kycontroller}/root/tmp/kyber) = 700")[0] == 0)
+
+      # The page over https, with the session's own pair.
+      streaming.succeed("fetch -o /tmp/index.html https://127.0.0.1:8443/webclient/ | grep -qx 200")
+      check("/webclient/ is the package's index.html", streaming.execute("cmp /tmp/index.html ${kyber}/share/kyber/webclient/index.html")[0] == 0)
+      served = streaming.succeed("echo | openssl s_client -connect 127.0.0.1:8443 2>/dev/null | openssl x509 -noout -fingerprint -sha256").strip()
+      pair = streaming.succeed("openssl x509 -in /run/kyber-tls/tls.crt -noout -fingerprint -sha256").strip()
+      check("https serves the operator's certificate", served == pair, served)
+      check("the certificate is not readable by others", streaming.execute("test $(stat -c %a /run/kyber-tls/tls.key) = 440")[0] == 0)
+
+      # Who gets in: OIDC only. The stand-in realm's token for the allowed subject is accepted;
+      # no token, a made-up token and basic credentials are not.
+      token = open("${idp}/token").read().strip()
+      def status_of(args):
+          return streaming.succeed(f"fetch {args} https://127.0.0.1:8443/capabilities").strip()
+      codes = {
+          "no token": status_of(""),
+          "good token": status_of(f"-H 'Authorization: Bearer {token}'"),
+          "bad token": status_of(f"-H 'Authorization: Bearer {token[:-4]}AAAA'"),
+          "basic login": status_of("-u admin:admin"),
+      }
+      print("AUTH /capabilities:", codes)
+      check("no token is refused", codes["no token"] in ("401", "403"), codes["no token"])
+      check("the realm's token for the allowed subject is accepted", codes["good token"] == "200", codes["good token"])
+      check("a made-up token is refused", codes["bad token"] in ("401", "403"), codes["bad token"])
+      check("a basic login is refused", codes["basic login"] in ("401", "403"), codes["basic login"])
+
+      # Agent
+      streaming.succeed("fetch -o /tmp/state.json http://127.0.0.1:8444/state | grep -qx 200")
+      state = streaming.succeed("cat /tmp/state.json").strip()
+      print("AGENT /state:", state)
+      check("the agent answers {attached: false} with no client", json.loads(state) == {"attached": False}, state)
+
+      # Listeners: exactly the contract's ports on non-loopback addresses.
+      listeners = streaming.succeed("ss -Hltun")
+      print("LISTENERS\n" + listeners)
+      outside = sorted({
+          f"{fields[0]}:{fields[4].rsplit(':', 1)[1]}"
+          for fields in (line.split() for line in listeners.splitlines())
+          if not re.match(r"(127\.|\[::1\]|\[fe80)", fields[4]) and not fields[4].startswith("*%lo")
+      })
+      print("LISTENING outside the loopback:", outside)
+      check("only 8443 and 8444 listen outside the loopback", set(outside) <= {"tcp:8443", "tcp:8444", "udp:8443"}, str(outside))
+      check("8443 and 8444 TCP listen", {"tcp:8443", "tcp:8444"} <= set(outside), str(outside))
+
+      # Audio: PulseAudio's null sink at 48 kHz, its monitor for Kyber to capture.
+      sinks = as_desktop(streaming, "${pkgs.pulseaudio}/bin/pactl list sinks")
+      check("the null sink `desktop` exists at 48000 Hz", "Name: desktop" in sinks and "48000Hz" in sinks, sinks[:300])
+      check("its monitor is a source", "desktop.monitor" in as_desktop(streaming, "${pkgs.pulseaudio}/bin/pactl list short sources"))
+
+      # kyavserver and kynputserver sit on the X display and the sound server (sockets of the
+      # same connection are paired by inode: a socket of theirs whose peer is a socket of Xorg).
+      def unix_peers(machine, name):
+          pid = pid_of(machine, name)
+          if not pid:
+              return None
+          table = machine.succeed("ss -xnpH")
+          sockets = []
+          for line in table.splitlines():
+              match = re.match(r"\S+\s+\S+\s+\d+\s+\d+\s+(\S+)\s+(\d+)\s+(\S+)\s+(\d+)\s*(.*)", line)
+              if match:
+                  sockets.append(match.groups())
+          mine = {s[1]: s for s in sockets if f'pid={pid},' in s[4]}
+          return mine, sockets
+
+      for name, target in [("kyavserver", "Xorg"), ("kyavserver", "pulseaudio")]:
+          found = unix_peers(streaming, name)
+          if found is None:
+              check(f"{name} is connected to {target}", False, "not running")
+              continue
+          mine, sockets = found
+          target_pid = pid_of(streaming, target)
+          peers = [s for s in sockets if s[1] in {m[3] for m in mine.values()} and f'pid={target_pid},' in s[4]]
+          print(f"SOCKETS {name} -> {target}: {len(peers)} connection(s)")
+          check(f"{name} is connected to {target}", len(peers) > 0)
+
+      # ---------------------------------------------------------------- the keyring
+      status, output = streaming.execute("as-desktop bash -c 'printf s3cret | secret-tool store --label=windbreak-test kind roundtrip'")
+      check("secret-tool store succeeds with no prompt", status == 0, output)
+      value = streaming.execute("as-desktop secret-tool lookup kind roundtrip")
+      check("secret-tool lookup returns the secret", value == (0, "s3cret"), str(value))
+      collections = as_desktop(streaming, "busctl --user tree org.freedesktop.secrets 2>&1")
+      print("KEYRING tree\n" + collections)
+      check("the login keyring exists", "/org/freedesktop/secrets/collection/login" in collections)
+      locked = as_desktop(streaming, "busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>&1").strip()
+      check("the login keyring is unlocked", locked == "b false", locked)
+      check("no password prompt window", streaming.execute("as-desktop wmctrl -l | grep -Ei 'unlock|password|keyring'")[0] != 0)
+      check("the keyring file is in the home", streaming.execute("test -s /home/user/.local/share/keyrings/login.keyring")[0] == 0)
+      print("KEYRING process:", streaming.succeed("pgrep -a -u 1000 gnome-keyring | cut -c1-200"))
+
+      # ---------------------------------------------------------------- the session-end warning
+      # Wired: the unit started the hook with the operator's WINDBREAK_SESSION_END (here: 2099).
+      check("the session-end hook is running", streaming.execute("pgrep -u 1000 -f windbreak-session-end")[0] == 0)
+      # Its behaviour: with an end 10 minutes and 8 seconds away it notifies after 8 seconds.
+      streaming.execute("as-desktop bash -c \"dbus-monitor --session \\\"interface='org.freedesktop.Notifications',member='Notify'\\\" >/tmp/notify.log 2>&1 &\"")
+      streaming.execute("as-desktop bash -c \"WINDBREAK_SESSION_END=\\$(date -u -d '+10 minutes 8 seconds' +%Y-%m-%dT%H:%M:%SZ) ${sessionEnd} >/tmp/session-end.log 2>&1 &\"")
+      streaming.wait_until_succeeds("grep -q 'closes in 10 minutes' /tmp/notify.log", timeout=timedelta(seconds=40))
+      print("NOTIFY\n" + streaming.succeed("cat /tmp/notify.log | head -30"))
+      check("the 10 minute warning says to save", streaming.execute("grep -q 'Save your work now' /tmp/notify.log")[0] == 0)
+      streaming.execute("pkill -u 1000 -x dbus-monitor")
+
+      # ---------------------------------------------------------------- idle cost with Kyber, no client
+      time.sleep(45)
+      print("IDLE free -m\n" + streaming.succeed("free -m"))
+      print("IDLE vmstat\n" + streaming.succeed("vmstat 5 3"))
+      print("IDLE top\n" + streaming.succeed("top -b -n 2 -d 10 -w 200 | tail -22"))
+      print("IDLE cpu time of the streaming parts\n" + streaming.succeed("ps -eo pid,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|pulseaudio|Xorg|session-agent' | grep -v grep | cut -c1-160"))
+      print("SYSTEMD analyze\n" + streaming.succeed("systemd-analyze time; systemd-analyze blame | head -12"))
+
+      # ---------------------------------------------------------------- unsaved work, the two ends
+      session_managers = {}
+      first_text = "Text typed before the autosave"
+      second_text = " and text typed after it"
+
+      def start_writer(machine):
+          sm = machine.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
+          machine.execute(f"as-desktop bash -c \"env '{sm}' libreoffice --writer >/tmp/writer.log 2>&1 &\"")
+          machine.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
+          for _ in range(10):
+              if machine.execute("as-desktop wmctrl -l | grep -q 'Welcome to LibreOffice'")[0] == 0:
+                  print(f"WELCOME dialog on {machine.name}")
+                  machine.execute("as-desktop wmctrl -c 'Welcome to LibreOffice'")
+                  break
+              time.sleep(2)
+          time.sleep(5)
+
+      def type_in_writer(machine, text):
+          machine.succeed(f"as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{{}} xdotool windowactivate --sync {{}} type --delay 40 \"{text}\"'")
+
+      def writer_text(machine):
+          machine.succeed("as-desktop bash -c 'xdotool key ctrl+a ctrl+c'")
+          time.sleep(1)
+          return as_desktop(machine, "xclip -selection clipboard -o").strip()
+
+      # The extra applications of the stop test: what the stop sequence does to a browser and Element.
+      stopping.execute("as-desktop bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
+      stopping.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
+      for machine in machines:
+          start_writer(machine)
+          type_in_writer(machine, first_text)
+          check(f"{machine.name}: the text is in Writer", writer_text(machine) == first_text)
+          machine.succeed("as-desktop bash -c 'xdotool key ctrl+End'")
+      stopping.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'firefox'", timeout=timedelta(seconds=240))
+      stopping.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'element'", timeout=timedelta(seconds=240))
+
+      # AutoRecovery writes a copy within the interval (1 minute, from the image's defaults).
+      defaults = streaming.succeed("grep -c -E 'Recovery/AutoSave\"><prop oor:name=\"(Enabled|TimeIntervall)\"' /home/user/.config/libreoffice/4/user/registrymodifications.xcu").strip()
+      print("AutoSave items in the profile:", defaults)
+      check("the profile has the AutoRecovery defaults", defaults == "2", defaults)
+      for machine in machines:
+          try:
+              machine.wait_until_succeeds("ls /home/user/.config/libreoffice/4/user/backup/*.odt", timeout=timedelta(seconds=150))
+          except Exception:
+              pass
+          listing = machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1]
+          print(f"BACKUP on {machine.name}:\n" + listing)
+          check(f"{machine.name}: a recovery copy exists within the interval", "odt" in listing, listing)
+      for machine in machines:
+          type_in_writer(machine, second_text)
+          check(f"{machine.name}: both texts are in Writer", writer_text(machine) == first_text + second_text)
+      screenshot(streaming, "before-logout")
+      screenshot(stopping, "before-stop")
+
+      for machine in machines:
+          machine.execute("(journalctl -u windbreak-desktop.service -f -o cat --no-pager >/dev/ttyS0 2>&1 &)")
+      t_end = time.monotonic()
+      streaming.execute("as-desktop xfce4-session-logout --logout --fast")
+      stopping.execute("systemctl --no-block stop windbreak-desktop.service")
+      for machine in machines:
+          machine.wait_for_shutdown(timeout=timedelta(seconds=90))
+          took = time.monotonic() - t_end
+          print(f"END {machine.name}: VM powered off {took:.1f} s after the request")
+          check(f"{machine.name}: powered off within 90 s", took < 90, f"{took:.1f}")
+
+      # ---------------------------------------------------------------- the next start: what is back
+      recovered = {}
+      for machine in machines:
+          machine.start()
+      for machine in machines:
+          wait_session(machine)
+          print(f"RECOVERY on {machine.name}: backup directory\n" + machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
+          machine.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
+      for machine in machines:
+          try:
+              machine.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'Recovery'", timeout=timedelta(seconds=240))
+              shown = True
+          except Exception:
+              shown = False
+          print(f"RECOVERY windows on {machine.name}:\n" + machine.execute("as-desktop wmctrl -l")[1])
+          check(f"{machine.name}: the Document Recovery window is offered", shown)
+          if shown:
+              time.sleep(3)
+              screenshot(machine, f"recovery-{machine.name}")
+              machine.execute("as-desktop xdotool key Return")
+              for _ in range(30):
+                  time.sleep(3)
+                  windows = machine.execute("as-desktop wmctrl -l")[1]
+                  print(f"RECOVERY step on {machine.name}:\n" + windows)
+                  if "Recovery" in windows:
+                      machine.execute("as-desktop xdotool key Return")
+                  elif "LibreOffice Writer" in windows:
+                      break
+              time.sleep(5)
+              screenshot(machine, f"recovered-{machine.name}")
+              recovered[machine.name] = writer_text(machine)
+              print(f"RECOVERED on {machine.name}: {recovered[machine.name]!r}")
+              check(f"{machine.name}: the text typed before the autosave is back", first_text in recovered[machine.name], recovered[machine.name])
+      for machine in machines:
+          if machine.name in recovered:
+              print(f"RECOVERED on {machine.name}: the text typed after the last autosave is "
+                    + ("back too" if second_text in recovered[machine.name] else "lost"))
+
+      for machine in machines:
+          machine.shutdown()
+      print(f"TIME total: {time.monotonic() - t0:.1f} s")
+      assert not failures, failures
+    '';
+  };
+in
+{
+  session-office = test;
+}
