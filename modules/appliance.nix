@@ -20,6 +20,11 @@
         "nix"
         "telnet"
         "ftp"
+        "rsync"
+        "git"
+        "smbclient"
+        "rpcclient"
+        "openssl"
       ];
       description = "Executable names forbidden in the final image closure.";
     };
