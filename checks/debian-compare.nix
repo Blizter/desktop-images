@@ -5,7 +5,7 @@
 # opens the web client through port forwards (TCP and UDP 8443) and `kyber_cycles.py` times sessions
 # over WebSocket. The Debian image has no shell for us: the browser's console is the evidence.
 #
-# Run: debian-compare QCOW2 ITERATIONS CYCLES   (on a machine with /dev/kvm; writes one JSON line per iteration)
+# Run: debian-compare QCOW2 ITERATIONS CYCLES [debian|nix]   (on a machine with /dev/kvm; writes one JSON line per iteration)
 { self, pkgs }:
 
 let
@@ -23,7 +23,20 @@ let
       KYBER_TLS_CERT=/run/kyber-tls/tls.crt
       KYBER_TLS_KEY=/run/kyber-tls/tls.key
       SSL_CERT_FILE=/etc/windbreak/idp-ca.crt
-      KYBER_LOG_LEVEL=debug
+      KYBER_LOG_LEVEL=info
+    '';
+  };
+  seedNix = mkSeedWith {
+    name = "debian-compare-seed-nix";
+    networkConfig = mkNetwork { address = "10.0.2.15/24"; gateway = "10.0.2.2"; dns = "10.0.2.3"; };
+    sessionEnv = ''
+      HOME=/home/user
+      KYBER_OIDC_ISSUER=https://10.0.2.2:9443/realms/test
+      KYBER_OIDC_CLIENT_ID=windbreak-desktop
+      KYBER_OIDC_ALLOWED_IDENTIFIERS=test-subject
+      KYBER_TLS_CERT=/run/kyber-tls/tls.crt
+      KYBER_TLS_KEY=/run/kyber-tls/tls.key
+      KYBER_LOG_LEVEL=info
     '';
   };
   python = pkgs.python3;
@@ -35,6 +48,8 @@ in
     qcow=$1
     iterations=''${2:-10}
     cycles=''${3:-30}
+    kind=''${4:-debian}
+    if [ "$kind" = nix ]; then seed=${seedNix}; else seed=${seed}; fi
     work=$(mktemp -d /var/tmp/debian-compare.XXXXXX)
     ${python}/bin/python3 ${idpServer} ${idp} &
     idp_pid=$!
@@ -50,7 +65,7 @@ in
         -drive file=$work/overlay.qcow2,if=virtio,format=qcow2 \
         -device virtio-scsi-pci,id=scsi0 \
         -drive file=$work/home.raw,if=none,id=home,format=raw -device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0 \
-        -drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw -device scsi-cd,drive=seed,bus=scsi0.0 \
+        -drive file=$seed/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw -device scsi-cd,drive=seed,bus=scsi0.0 \
         -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8443-:8443,hostfwd=udp:127.0.0.1:8443-:8443,hostfwd=tcp:127.0.0.1:8444-:8444 \
         -device virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56 \
         -display none -serial file:$work/serial.log -monitor none &

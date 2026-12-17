@@ -72,6 +72,26 @@
           ];
         };
 
+        # The office image plus the stand-in identity provider's CA: for debian-compare, which boots both
+        # images under the same runner and the same settings disc (investigation only, never released).
+        office-idp-test = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = with self.nixosModules; [
+            appliance
+            session
+            image-incus-vm
+            desktop-xfce
+            kyber
+            device-laptop
+            apps-office
+            ./profiles/office.nix
+            ({ lib, ... }: {
+              security.pki.certificateFiles = [ "${(import ./checks/fixtures.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; }).mkIdp { host = "10.0.2.2"; ip = "10.0.2.2"; }}/ca.crt" ];
+              windbreak.image.name = lib.mkForce "desktop-office-idp-test-vm";
+            })
+          ];
+        };
+
         nix-builder = lib.nixosSystem {
           system = "x86_64-linux";
           modules = [ ./profiles/nix-builder.nix ];
@@ -80,6 +100,7 @@
 
       packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
       packages.x86_64-linux.desktop-office-vm = self.nixosConfigurations.office.config.system.build.incusVmImage;
+      packages.x86_64-linux.office-idp-test-vm = self.nixosConfigurations.office-idp-test.config.system.build.incusVmImage;
       packages.x86_64-linux.kyber = kyberParts.kyber;
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;

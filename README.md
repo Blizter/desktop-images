@@ -415,9 +415,9 @@ closure policy). All need KVM.
 
 The `windbreak-desktop` unit runs, as uid 1000 on a read-only system, in this order: Xorg, the session
 bus, the keyring hook, the session-end hook (detached), the services of `windbreak.desktop.hooks.services`
-(`audio`, `kyber`, `agent`, set by `modules/kyber.nix`) and `xfce4-session`. The session ends when
-`xfce4-session` does, or when X, PulseAudio or Kyber exits (the agent is not one of those: without it the
-operator only stops seeing who is connected). Then the unit exits and the contract powers the VM off.
+(`audio` and `kyber`, set by `modules/kyber.nix`) and `xfce4-session`. The session ends when
+`xfce4-session` does, or when X, PulseAudio or Kyber exits. Then the unit exits and the contract powers the
+VM off. The session agent is not in the unit (see "Agent").
 
 - **Kyber:** `windbreak-kyber` renders `/tmp/kyber/kyber_config.toml` (mode 700 directory, in the unit's
   private `/tmp`) from the operator's environment (`KYBER_OIDC_*`, `KYBER_PORT`, `KYBER_DATAPLANE_PORT`,
@@ -432,12 +432,31 @@ operator only stops seeing who is connected). Then the unit exits and the contra
   (`JWKS keys loaded for ...`) and fails without them. In the tests a stand-in realm on
   `https://localhost:9443` (`checks/fixtures.nix`: a CA, a certificate, a signing key, discovery and key
   documents, and tokens) serves them; it is not in the image.
-- **Audio:** PulseAudio with `module-null-sink sink_name=desktop rate=48000`, as the container. The test
-  reads the sink at 48000 Hz and its `.monitor` source.
-- **Agent:** `session-agent` as in `work/`, on port 8444: `{"attached": false}` with no client;
-  `{"attached": true, "idle": <s>}` while one is connected (kynputserver is running exactly then).
-- **Ports:** TCP 8443 and 8444 listen from the start. UDP 8443 (Kyber's QUIC data plane) opens when a client
-  signs in. Nothing else listens outside the loopback (tested).
+- **Audio:** PulseAudio with `module-null-sink sink_name=desktop rate=48000`, as the container, and
+  `--disallow-module-loading`: the test reads the sink at 48000 Hz and its `.monitor` source, shows that
+  `pactl load-module` is refused, and that Kyber's audio stream still delivers packets.
+- **Agent** (`windbreak-agent.socket` and `.service`, `pkgs/windbreak-session/session-agent`): port 8444 is
+  held by systemd, so a process of the session's user cannot bind it, not while the agent restarts and not
+  after it was killed; the agent is its own user (`windbreak-agent`, which the desktop lets onto X with
+  `xhost`), so the session's user cannot kill it; it restarts a second after it dies. It answers 503 until
+  Kyber's controller is running (the operator's readiness probe waits for it), then `{"attached": false}`
+  with no client and `{"attached": true, "idle": <s>}` while one is connected (kynputserver runs exactly
+  then). Tested: the socket's owner is pid 1, the user can neither kill the agent nor bind 8444 (also while
+  it is down), a new agent answers, `idle` is present, and input sent over Kyber's input path (mouse
+  positions through `/websocket/inputs`) brings it from about 6 s to under 3 s. **Limit:** a process
+  running as root in the VM could do anything; the session's user is not root (`NoNewPrivileges`).
+- **Ports:** TCP 8443 and 8444 listen from the start. The stream's UDP port opens when a client signs in:
+  8443, or the session's own, below. Nothing else listens outside the loopback (tested before, and while a
+  client streams).
+- **The stream's own UDP port.** The lab operator runs with `--gateway` and `--stream-ports=20000-20999` and
+  gives every exposed session its own port, `KYBER_DATAPLANE_PORT`, in `session.env`, with the TLS pair
+  (windbreak `vms.go`, `reach.go`). Kyber listens on it. Debian's VM image has no firewall at all (the
+  fence is outside the VM), so it never met the problem; this image keeps its firewall. A root oneshot,
+  `windbreak-dataplane-port.service` (after the seed, before the desktop), reads the value from
+  `session.env`, refuses it unless it is a number in `windbreak.kyber.dataplanePorts` (20000-20999, or
+  8443) and adds one rule, `UDP <port> accept`, to `nixos-fw`. A refused value stops the desktop from
+  starting (the VM stays up and unreachable; the operator's start timeout deletes it), and `windbreak-kyber`
+  checks the range again. If the operator's range changes, the option must change with it.
 - **Keyring:** `windbreak.desktop.hooks.keyring` runs gnome-keyring unlocked, with no prompt. It derives a
   password from `/run/windbreak/keyring/key` (SHAKE-256, hex), starts
   `gnome-keyring-daemon --foreground --components=secrets --login` with it on stdin, then
