@@ -147,7 +147,7 @@ let
           machine.wait_for_unit("windbreak-seed.service")
       for machine, needle in [(notls, "cannot read"), (noidp, "")]:
           seen, took = watch_until_off(machine, 150)
-          print(f"{machine.name}: end of the VM after {took:.1f} s; journal at the last look:\n{seen['journal'] if seen else ''}")
+          print(f"{machine.name}: end of the VM after {took:.1f} s; journal at the last look:\n{seen["journal"] if seen else None}")
           check(f"{machine.name}: the VM powers off by itself", seen is not None, f"{took:.1f}")
           if seen is not None:
               check(f"{machine.name}: nothing ever listened on 8443", not seen["listened"])

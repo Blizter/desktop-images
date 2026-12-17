@@ -87,19 +87,22 @@ let
   # signing key, the discovery and key documents under /realms/test, and one token for the subject
   # the session lets in (what a signed-in client presents), and the tokens it must refuse: another
   # subject, another audience, one that has expired.
-  idp = pkgs.runCommand "windbreak-test-idp" {
+  mkIdp = { host ? "localhost", ip ? null }: pkgs.runCommand "windbreak-test-idp-${host}" {
     nativeBuildInputs = [ (pkgs.python3.withPackages (python: [ python.cryptography ])) ];
+    IDP_HOST = host;
+    IDP_IP = if ip == null then "" else ip;
   } ''
     mkdir -p $out/www/realms/test/.well-known
     python3 - $out <<'PY'
-    import base64, datetime, json, pathlib, sys
+    import base64, datetime, json, os, pathlib, sys
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
     from cryptography.x509.oid import NameOID
 
     out = pathlib.Path(sys.argv[1])
-    issuer = "https://localhost:9443/realms/test"
+    import ipaddress
+    issuer = f"https://{os.environ['IDP_HOST']}:9443/realms/test"
     b64 = lambda data: base64.urlsafe_b64encode(data).rstrip(b"=").decode()
     before = datetime.datetime(2020, 1, 1)
     after = datetime.datetime(2099, 1, 1)
@@ -117,9 +120,9 @@ let
           .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
           .sign(ca_key, hashes.SHA256()))
     server_key = ec.generate_private_key(ec.SECP256R1())
-    server = (x509.CertificateBuilder().subject_name(name("localhost")).issuer_name(ca.subject)
+    server = (x509.CertificateBuilder().subject_name(name(os.environ["IDP_HOST"])).issuer_name(ca.subject)
               .public_key(server_key.public_key()).serial_number(2).not_valid_before(before).not_valid_after(after)
-              .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(os.environ["IDP_IP"]))] if os.environ["IDP_IP"] else [x509.DNSName(os.environ["IDP_HOST"])]), critical=False)
               .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
               .sign(ca_key, hashes.SHA256()))
     (out / "ca.crt").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
@@ -168,6 +171,8 @@ let
     PY
   '';
 
+  idp = mkIdp { };
+
   idpServer = pkgs.writeText "windbreak-test-idp.py" ''
     import http.server, ssl, sys
     root = sys.argv[1]
@@ -184,5 +189,5 @@ let
   '';
 in
 {
-  inherit seed emptyHome mkSeed mkSeedWith mkNetwork defaultNetwork idp idpServer;
+  inherit seed emptyHome mkSeed mkSeedWith mkNetwork defaultNetwork idp mkIdp idpServer;
 }
