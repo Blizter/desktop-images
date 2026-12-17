@@ -77,5 +77,12 @@ in
     windbreak.desktop.hooks.sessionEnd = lib.mkDefault "${sessionEnd}/bin/windbreak-session-end";
     # Electron (Element) and the other libsecret clients find the service on the session bus.
     environment.systemPackages = [ pkgs.gnome-keyring ];
+    # The package's own autostart entries would run its capability wrapper (not in this image) to
+    # start the daemon again: the hook does it, once, with the password.
+    windbreak.desktop.autostart = lib.genAttrs [ "gnome-keyring-pkcs11" "gnome-keyring-secrets" "gnome-keyring-ssh" ] (_: ''
+      [Desktop Entry]
+      Type=Application
+      Hidden=true
+    '');
   };
 }

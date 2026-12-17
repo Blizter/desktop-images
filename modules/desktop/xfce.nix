@@ -465,14 +465,20 @@ let
         return 1
       }
 
+      # Every process of this unit (its cgroup).
+      unit_pids() {
+        local cgroup
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
+        cat "/sys/fs/cgroup''${cgroup}/cgroup.procs"
+      }
+
       # The processes of this unit that are applications: everything in its cgroup except this
       # script, X, the bus, the services and the daemons hooks asked to keep, with what they
       # started. (xfce4-session and what it started are applications.)
       application_pids() {
-        local cgroup kept=() keep_roots
+        local kept=() keep_roots
         mapfile -t kept <"$WINDBREAK_KEEP_PIDS" || true
         keep_roots="$xorg_pid $bus_pid ''${service_pids[*]:-} ''${kept[*]:-}"
-        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
         {
           ps -eo pid=,ppid= | awk -v roots="$keep_roots" -v me="$$" -v session="$session_pid" '
             { parent[$1] = $2; all[NR] = $1 }
@@ -487,7 +493,7 @@ let
               } while (changed)
               for (p in keep) print "keep", p
             }'
-          sed 's/^/proc /' "/sys/fs/cgroup''${cgroup}/cgroup.procs"
+          unit_pids | sed 's/^/proc /'
         } | awk '$1 == "keep" { keep[$2] = 1 } $1 == "proc" && !($2 in keep) { print $2 }'
       }
 
@@ -497,8 +503,9 @@ let
       finish() {
         [ "$finished" -eq 0 ] || return 0
         finished=1
+        local began=$SECONDS pid comm apps=() kept=()
         if [ "$deadline" -eq 0 ]; then deadline=$((SECONDS + budget)); fi
-        local pid comm apps=() kept=()
+        say "processes of the unit: $(ps -o pid=,ppid=,comm= -p "$(unit_pids | paste -sd,)" | awk '{ printf "%s/%s/%s ", $1, $2, $3 }')"
         while read -r pid; do
           [ -r "/proc/$pid/comm" ] || continue
           read -r comm <"/proc/$pid/comm" || continue
@@ -522,7 +529,17 @@ let
           if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
         done
         wait_gone 3 "$bus_pid" "$xorg_pid" || true
-        say "stopped after $SECONDS s of this script's life"
+        # Whatever is left (a hook's sleeping child): the unit would wait for it, with KillMode=mixed,
+        # until its stop timeout.
+        local rest=()
+        while read -r pid; do
+          if [ "$pid" != "$$" ]; then rest+=("$pid"); fi
+        done < <(unit_pids)
+        if [ "''${#rest[@]}" -gt 0 ]; then
+          kill -TERM "''${rest[@]}" 2>/dev/null || true
+          wait_gone 1 "''${rest[@]}" || kill -KILL "''${rest[@]}" 2>/dev/null || true
+        fi
+        say "the session is down, $((SECONDS - began)) s after its end began"
       }
       cleanup() {
         trap - EXIT

@@ -72,16 +72,20 @@ in
       xclip
       openssl
       (writeShellScriptBin "fetch" ''
-        # curl stand-in (the appliance forbids curl in the system path): fetch [-o FILE] [-H 'Name: value'] [-u user:pass] URL
-        # Prints the HTTP status; certificates are not verified (the test compares them itself).
+        # curl stand-in (the appliance forbids curl in the system path):
+        #   fetch [-X METHOD] [-o FILE] [-H 'Name: value'] [-u user:pass] URL
+        # Prints the HTTP status, then (without -o) the first 200 bytes of the body. Certificates
+        # are not verified (the test compares them itself).
         exec ${python3}/bin/python3 - "$@" <<'PY'
         import base64, ssl, sys, urllib.error, urllib.request
-        args, out, headers = sys.argv[1:], None, {}
+        args, out, headers, method = sys.argv[1:], None, {}, None
         url = args.pop()
         while args:
             flag = args.pop(0)
             if flag == "-o":
                 out = args.pop(0)
+            elif flag == "-X":
+                method = args.pop(0)
             elif flag == "-H":
                 name, _, value = args.pop(0).partition(": ")
                 headers[name] = value
@@ -91,17 +95,25 @@ in
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), context=context, timeout=20) as answer:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method=method, data=b"" if method == "POST" else None), context=context, timeout=20) as answer:
                 status, body = answer.status, answer.read()
         except urllib.error.HTTPError as error:
             status, body = error.code, error.read()
         if out:
             open(out, "wb").write(body)
         print(status)
+        if not out:
+            print(body[:200].decode(errors="replace"))
         PY
       '')
       libsecret
       pulseaudio
+      (writeShellScriptBin "as-desktop-unit" ''
+        # Like as-desktop, but the program first joins the desktop unit's cgroup, as a program started
+        # from the panel is in it: the stop sequence must find it there.
+        echo $$ >/sys/fs/cgroup/system.slice/windbreak-desktop.service/cgroup.procs
+        exec as-desktop "$@"
+      '')
       (writeShellScriptBin "as-desktop" ''
         # Run a command as uid 1000 inside the desktop session's environment.
         set -a

@@ -83,8 +83,9 @@ let
       print("PROCESSES\n" + streaming.succeed("ps -eo pid,user,pcpu,rss,args --sort=-rss | grep -E 'ky|pulse|session-agent|Xorg|gnome-keyring' | grep -v grep | cut -c1-220"))
 
       def pid_of(machine, name):
-          status, output = machine.execute(f"pgrep -x {name} | head -1")
-          return output.strip()
+          # By process name, or by the whole command line (some of Kyber's programs rename their threads).
+          status, output = machine.execute(f"pgrep -x {name} | head -1; pgrep -xf {name} | head -1")
+          return output.split()[0] if output.split() else ""
 
       kycontroller = pid_of(streaming, "kycontroller")
       check("kycontroller runs", kycontroller != "")
@@ -131,23 +132,8 @@ let
       check("https serves the operator's certificate", served == pair, served)
       check("the certificate is not readable by others", streaming.execute("test $(stat -c %a /run/kyber-tls/tls.key) = 440")[0] == 0)
 
-      # Who gets in: OIDC only. The stand-in realm's token for the allowed subject is accepted;
-      # no token, a made-up token and basic credentials are not.
+      # Who gets in: OIDC only (POST /session/login). Done after the idle measurements below.
       token = open("${idp}/token").read().strip()
-      def status_of(args):
-          return streaming.succeed(f"fetch {args} https://127.0.0.1:8443/capabilities").strip()
-      codes = {
-          "no token": status_of(""),
-          "good token": status_of(f"-H 'Authorization: Bearer {token}'"),
-          "bad token": status_of(f"-H 'Authorization: Bearer {token[:-4]}AAAA'"),
-          "basic login": status_of("-u admin:admin"),
-      }
-      print("AUTH /capabilities:", codes)
-      check("no token is refused", codes["no token"] in ("401", "403"), codes["no token"])
-      check("the realm's token for the allowed subject is accepted", codes["good token"] == "200", codes["good token"])
-      check("a made-up token is refused", codes["bad token"] in ("401", "403"), codes["bad token"])
-      check("a basic login is refused", codes["basic login"] in ("401", "403"), codes["basic login"])
-
       # Agent
       streaming.succeed("fetch -o /tmp/state.json http://127.0.0.1:8444/state | grep -qx 200")
       state = streaming.succeed("cat /tmp/state.json").strip()
@@ -230,6 +216,32 @@ let
       print("IDLE cpu time of the streaming parts\n" + streaming.succeed("ps -eo pid,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|pulseaudio|Xorg|session-agent' | grep -v grep | cut -c1-160"))
       print("SYSTEMD analyze\n" + streaming.succeed("systemd-analyze time; systemd-analyze blame | head -12"))
 
+      # ---------------------------------------------------------------- who gets in
+      # The stand-in realm's token for the allowed subject opens a session; no token, a made-up
+      # token, basic credentials and the JWT backend (a published development key) do not.
+      def login(args, query="?auth=oidc"):
+          answer = streaming.succeed(f"fetch -X POST {args} https://127.0.0.1:8443/session/login{query}").split("\n")
+          return answer[0].strip(), " ".join(answer[1:]).strip()
+
+      codes = {
+          "no token": login(""),
+          "made-up token": login(f"-H 'Authorization: Bearer {token[:-4]}AAAA'"),
+          "token of another subject": login(f"-H 'Authorization: Bearer {open('${idp}/token-other-subject').read().strip()}'"),
+          "token of another audience": login(f"-H 'Authorization: Bearer {open('${idp}/token-other-audience').read().strip()}'"),
+          "expired token": login(f"-H 'Authorization: Bearer {open('${idp}/token-expired').read().strip()}'"),
+          "text that is not a token": login("-H 'Authorization: Bearer e30.e30.e30'"),
+          "basic login": login("-u admin:admin", "?auth=basic"),
+          "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "?auth=jwt"),
+          "good token": login(f"-H 'Authorization: Bearer {token}'"),
+      }
+      for label, answer in codes.items():
+          print(f"AUTH {label}: {answer}")
+      for label in ["made-up token", "token of another subject", "token of another audience", "expired token", "text that is not a token", "basic login", "jwt backend"]:
+          check(f"{label} is refused", codes[label][0] in ("400", "401", "403"), str(codes[label]))
+      check("no token is not let in", codes["no token"][0] in ("400", "401", "403"), str(codes["no token"]))
+      check("the realm's token for the allowed subject opens a session", codes["good token"][0] == "200" and "websocket" in codes["good token"][1], str(codes["good token"]))
+      check("the JWT backend says it is disabled", "Disabled" in codes["jwt backend"][1], str(codes["jwt backend"]))
+
       # ---------------------------------------------------------------- unsaved work, the two ends
       session_managers = {}
       first_text = "Text typed before the autosave"
@@ -237,7 +249,7 @@ let
 
       def start_writer(machine):
           sm = machine.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
-          machine.execute(f"as-desktop bash -c \"env '{sm}' libreoffice --writer >/tmp/writer.log 2>&1 &\"")
+          machine.execute(f"as-desktop-unit bash -c \"env '{sm}' libreoffice --writer >/tmp/writer.log 2>&1 &\"")
           machine.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
           for _ in range(10):
               if machine.execute("as-desktop wmctrl -l | grep -q 'Welcome to LibreOffice'")[0] == 0:
@@ -256,8 +268,8 @@ let
           return as_desktop(machine, "xclip -selection clipboard -o").strip()
 
       # The extra applications of the stop test: what the stop sequence does to a browser and Element.
-      stopping.execute("as-desktop bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
-      stopping.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
+      stopping.execute("as-desktop-unit bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
+      stopping.execute("as-desktop-unit bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
       for machine in machines:
           start_writer(machine)
           type_in_writer(machine, first_text)
@@ -281,6 +293,7 @@ let
       for machine in machines:
           type_in_writer(machine, second_text)
           check(f"{machine.name}: both texts are in Writer", writer_text(machine) == first_text + second_text)
+          print(f"BACKUP on {machine.name} just before the end:\n" + machine.execute("ls -lR --time-style=full-iso /home/user/.config/libreoffice/4/user/backup; date")[1])
       screenshot(streaming, "before-logout")
       screenshot(stopping, "before-stop")
 
@@ -302,7 +315,7 @@ let
       for machine in machines:
           wait_session(machine)
           print(f"RECOVERY on {machine.name}: backup directory\n" + machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
-          machine.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
+          machine.execute("as-desktop-unit bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
       for machine in machines:
           try:
               machine.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'Recovery'", timeout=timedelta(seconds=240))

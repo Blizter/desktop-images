@@ -76,7 +76,8 @@ let
   # A stand-in for the realm's identity provider, for a session that starts Kyber with OIDC (it
   # fetches the realm's keys over https when it starts): a CA, a certificate for localhost, a
   # signing key, the discovery and key documents under /realms/test, and one token for the subject
-  # the session lets in (what a signed-in client presents).
+  # the session lets in (what a signed-in client presents), and the tokens it must refuse: another
+  # subject, another audience, one that has expired.
   idp = pkgs.runCommand "windbreak-test-idp" {
     nativeBuildInputs = [ (pkgs.python3.withPackages (python: [ python.cryptography ])) ];
   } ''
@@ -124,10 +125,16 @@ let
     (www / "jwks.json").write_text(json.dumps({"keys": [jwk]}))
     (www / ".well-known/openid-configuration").write_text(json.dumps({"issuer": issuer, "jwks_uri": issuer + "/jwks.json"}))
     header = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "test"}).encode())
-    claims = b64(json.dumps({"iss": issuer, "sub": "test-subject", "aud": "windbreak-desktop", "azp": "windbreak-desktop",
-                             "iat": 1767225600, "exp": 4070908800}).encode())
-    signature = signing.sign(f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
-    (out / "token").write_text(f"{header}.{claims}.{b64(signature)}")
+
+    def mint(sub, aud, exp):
+        claims = b64(json.dumps({"iss": issuer, "sub": sub, "aud": aud, "azp": aud, "iat": 1767225600, "exp": exp}).encode())
+        signature = signing.sign(f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        return f"{header}.{claims}.{b64(signature)}"
+
+    (out / "token").write_text(mint("test-subject", "windbreak-desktop", 4070908800))
+    (out / "token-other-subject").write_text(mint("someone-else", "windbreak-desktop", 4070908800))
+    (out / "token-other-audience").write_text(mint("test-subject", "another-client", 4070908800))
+    (out / "token-expired").write_text(mint("test-subject", "windbreak-desktop", 1767225601))
     PY
   '';
 
