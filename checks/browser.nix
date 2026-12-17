@@ -111,10 +111,12 @@ let
       client.succeed("touch /tmp/probe.stop")
       client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=180))
       print("PROBE stderr\n" + client.succeed("grep -a -v EVENT /tmp/probe.err | tail -5 | cut -c1-300"))
-      check("the browser took its screenshot", client.execute("test -s /tmp/web.png")[0] == 0)
-      client.copy_from_machine("/tmp/web.png", "")
-      os.makedirs("/build/screens", exist_ok=True)
-      subprocess.run(["cp", f"{out}/web.png", "/build/screens/"], check=False)
+      have_shot = client.execute("test -s /tmp/web.png")[0] == 0
+      check("the browser took its screenshot", have_shot)
+      if have_shot:
+          client.copy_from_machine("/tmp/web.png", "")
+          os.makedirs("/build/screens", exist_ok=True)
+          subprocess.run(["cp", f"{out}/web.png", "/build/screens/"], check=False)
       probe = json.loads(client.succeed("cat /tmp/probe.json"))
       events = "\n".join(probe["events"])
       last = probe["samples"][-1]["page"]
@@ -126,24 +128,25 @@ let
       check("the client's request for the clipboard is refused by the server", "Requested clipboard forwarding but server did not enable it" in events)
       check("no streaming error reached the console", "Streaming start failed" not in events and "ControlError" not in events, events[-600:])
 
-      desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
-      desktop.copy_from_machine("/run/windbreak-desktop/real.xwd", "")
-      subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/real.xwd", f"{out}/desktop.png"], check=True)
-      os.remove(f"{out}/real.xwd")
-      # What the browser shows against what X shows: the video part of the page (the page letterboxes the
-      # 16:9 picture in the middle of its window), scaled to the screen's size.
-      width, height = [int(value) for value in subprocess.run(
-          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-format", "%w %h", "info:"], capture_output=True, text=True).stdout.split()]
-      video_width = round(height * 1920 / 1080)
-      subprocess.run(
-          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-crop", f"{video_width}x{height}+{(width - video_width) // 2}+0", "+repage",
-           "-resize", "1920x1080!", f"{out}/web-scaled.png"], check=True)
-      measure = subprocess.run(
-          ["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "RMSE", f"{out}/web-scaled.png", f"{out}/desktop.png", "null:"],
-          capture_output=True, text=True)
-      print("SCREENSHOT RMSE of the browser's picture against the X screen:", measure.stderr.strip())
-      rmse = float(measure.stderr.split("(")[1].split(")")[0])
-      check("the browser's picture matches the X screen (normalised RMSE under 0.05)", rmse < 0.05, measure.stderr.strip())
+      if have_shot:
+        desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
+        desktop.copy_from_machine("/run/windbreak-desktop/real.xwd", "")
+        subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/real.xwd", f"{out}/desktop.png"], check=True)
+        os.remove(f"{out}/real.xwd")
+        # What the browser shows against what X shows: the video part of the page (the page letterboxes the
+        # 16:9 picture in the middle of its window), scaled to the screen's size.
+        width, height = [int(value) for value in subprocess.run(
+            ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-format", "%w %h", "info:"], capture_output=True, text=True).stdout.split()]
+        video_width = round(height * 1920 / 1080)
+        subprocess.run(
+            ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-crop", f"{video_width}x{height}+{(width - video_width) // 2}+0", "+repage",
+             "-resize", "1920x1080!", f"{out}/web-scaled.png"], check=True)
+        measure = subprocess.run(
+            ["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "RMSE", f"{out}/web-scaled.png", f"{out}/desktop.png", "null:"],
+            capture_output=True, text=True)
+        print("SCREENSHOT RMSE of the browser's picture against the X screen:", measure.stderr.strip())
+        rmse = float(measure.stderr.split("(")[1].split(")")[0])
+        check("the browser's picture matches the X screen (normalised RMSE under 0.05)", rmse < 0.05, measure.stderr.strip())
       print(f"TIME browser part: {time.monotonic() - t0:.1f} s")
       assert not failures, failures
     '';
