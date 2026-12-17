@@ -65,15 +65,18 @@ let
     xapp = pkgs.emptyDirectory;
     withColord = false;
   };
-  # xdg-utils reaches libwww-perl (lwp-request, lwp-download) through XML::Twig's perl path: cut it.
+  # xdg-utils reaches libwww-perl (lwp-request, lwp-download) through the perl paths of XML::Twig and
+  # XML::Parser: cut it there (nothing of xdg-utils uses LWP).
+  dropLwp = package: package.overrideAttrs (old: {
+    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.removeReferencesTo ];
+    postFixup = (old.postFixup or "") + ''
+      find "$out" -type f -exec remove-references-to -t ${pkgs.perlPackages.LWP} '{}' +
+    '';
+  });
   xdg-utils = pkgs.xdg-utils.override {
     perlPackages = pkgs.perlPackages.overrideScope (final: prev: {
-      XMLTwig = prev.XMLTwig.overrideAttrs (old: {
-        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.removeReferencesTo ];
-        postFixup = (old.postFixup or "") + ''
-          find "$out" -type f -exec remove-references-to -t ${prev.LWP} '{}' +
-        '';
-      });
+      XMLParser = dropLwp prev.XMLParser;
+      XMLTwig = dropLwp prev.XMLTwig;
     });
   };
   hiddenPackages = with pkgs; [
