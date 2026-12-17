@@ -264,6 +264,7 @@ let
       check("the realm's token for the allowed subject opens a session", probe.get("login") == 200, str(probe.get("login")))
       check("the control plane says Welcome", "Welcome" in probe.get("control_first", ""), probe.get("control_first", ""))
       check("start_session is accepted", probe.get("start_session", [0])[0] == 200, str(probe.get("start_session")))
+      check("the clipboard a client asks for is refused", probe.get("clipboard_granted") is False, str(probe.get("clipboard_granted")))
       video = probe.get("video", {})
       check("video: the stream is opened", " 101 " in video.get("status", ""), video.get("status", ""))
       check("video: encoded data arrives", video.get("messages", 0) > 0 and video.get("bytes", 0) > 1000, str(video))

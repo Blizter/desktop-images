@@ -8,9 +8,9 @@
 { self, pkgs }:
 
 let
-  inherit (import ./fixtures.nix { inherit pkgs; }) mkSeed idp idpServer;
+  inherit (import ./fixtures.nix { inherit pkgs; }) mkSeed mkNetwork defaultNetwork idp idpServer;
 
-  seed = mkSeed "windbreak-office-seed" ''
+  sessionEnv = ''
     HOME=/home/user
     KYBER_OIDC_ISSUER=https://localhost:9443/realms/test
     KYBER_OIDC_CLIENT_ID=windbreak-desktop
@@ -19,15 +19,24 @@ let
     KYBER_TLS_KEY=/run/kyber-tls/tls.key
     WINDBREAK_SESSION_END=2099-01-01T00:00:00Z
   '';
+  seed = mkSeed "windbreak-office-seed" sessionEnv defaultNetwork;
+  # For the test with a second VM: the settings disc's address on the test driver's own network
+  # (QEMU's user-mode network, which has the MAC the disc matches), so the vlan between the VMs is untouched.
+  seedUserNet = mkSeed "windbreak-office-seed-usernet" sessionEnv (mkNetwork {
+    address = "10.0.2.15/24";
+    gateway = "10.0.2.2";
+    dns = "10.0.2.3";
+  });
 
   # A sparse 2 GiB home: LibreOffice's and Firefox's profiles do not fit the contract test's 16 MiB.
   home = pkgs.runCommand "windbreak-office-empty-home" { } ''
     truncate -s 2G $out
   '';
 in
-{
-  inherit seed idp;
-  mkNode = persistentHome: {
+rec {
+  inherit seed seedUserNet idp;
+  mkNode = persistentHome: mkNodeWith { inherit persistentHome; seedDisc = seed; };
+  mkNodeWith = { persistentHome, seedDisc }: {
     imports = with self.nixosModules; [
       appliance
       session
@@ -49,7 +58,7 @@ in
         then "-drive file=$(dirname $NIX_DISK_IMAGE)/home.raw,if=none,id=home,format=raw"
         else "-drive file=${home},if=none,id=home,format=raw,snapshot=on")
       "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
-      "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+      "-drive file=${seedDisc}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
       "-device scsi-cd,drive=seed,bus=scsi0.0"
     ];
 

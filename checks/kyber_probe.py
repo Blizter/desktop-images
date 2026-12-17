@@ -220,12 +220,15 @@ def main():
         "kymux_config": "KyWebSocket",
         "video": [{"display_id": display_id, "codec": "H264", "yuv444": False}],
         "audio": True,
-        "inputs": {"cursor_format": "Raw"},
+        # The client asks for the clipboard: the session must refuse it (clipboard_allow_* = false).
+        "inputs": {"cursor_format": "Raw", "clipboard": True},
         "metrics": False,
     }
     status, body = client.request("POST", "/kymux/start_session", request)
     out["start_session"] = (status, body[:300])
     log("start_session", status, body[:300])
+    if status == 200:
+        out["clipboard_granted"] = json.loads(body).get("input", {}).get("clipboard")
     if status != 200:
         print(json.dumps(out))
         return 1

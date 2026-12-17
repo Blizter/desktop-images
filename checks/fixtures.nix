@@ -3,7 +3,7 @@
 
 let
   # The operator's settings disc. `sessionEnv` is the content of /etc/windbreak/session.env.
-  mkSeed = name: sessionEnv: pkgs.runCommand name {
+  mkSeed = name: sessionEnv: networkConfig: pkgs.runCommand name {
     nativeBuildInputs = [
       pkgs.cdrkit
       pkgs.openssl
@@ -44,17 +44,7 @@ let
     local-hostname: spike
     EOF
     cat >$out/iso/network-config <<'EOF'
-    version: 2
-    ethernets:
-      lan:
-        match:
-          macaddress: '52:54:00:12:34:56'
-        addresses: [192.168.1.10/24]
-        routes:
-          - to: 0.0.0.0/0
-            via: 192.168.1.2
-        nameservers:
-          addresses: [192.168.1.3]
+    ${networkConfig}
     EOF
     genisoimage -quiet -volid cidata -joliet -rock -o $out/seed.iso $out/iso
   '';
@@ -67,7 +57,22 @@ let
     KYBER_TLS_CERT=/run/kyber-tls/tls.crt
     KYBER_TLS_KEY=/run/kyber-tls/tls.key
   '';
-  seed = mkSeed "windbreak-spike-seed" defaultEnv;
+  # The operator's network settings: v2, one MAC match, a static address, a default route and DNS.
+  mkNetwork = { address, gateway, dns }: ''
+    version: 2
+    ethernets:
+      lan:
+        match:
+          macaddress: '52:54:00:12:34:56'
+        addresses: [${address}]
+        routes:
+          - to: 0.0.0.0/0
+            via: ${gateway}
+        nameservers:
+          addresses: [${dns}]
+  '';
+  defaultNetwork = mkNetwork { address = "192.168.1.10/24"; gateway = "192.168.1.2"; dns = "192.168.1.3"; };
+  seed = mkSeed "windbreak-spike-seed" defaultEnv defaultNetwork;
 
   emptyHome = pkgs.runCommand "windbreak-spike-empty-home" { } ''
     dd if=/dev/zero of=$out bs=1M count=16 status=none
@@ -154,5 +159,5 @@ let
   '';
 in
 {
-  inherit seed emptyHome mkSeed idp idpServer;
+  inherit seed emptyHome mkSeed mkNetwork defaultNetwork idp idpServer;
 }
