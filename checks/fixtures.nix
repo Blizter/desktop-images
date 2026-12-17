@@ -4,7 +4,7 @@
 let
   # The operator's settings disc. `sessionEnv` is the content of /etc/windbreak/session.env.
   mkSeed = name: sessionEnv: networkConfig: mkSeedWith { inherit name sessionEnv networkConfig; };
-  mkSeedWith = { name, sessionEnv, networkConfig, tls ? true }: pkgs.runCommand name {
+  mkSeedWith = { name, sessionEnv, networkConfig, tls ? true, extraFiles ? [ ] }: pkgs.runCommand name {
     nativeBuildInputs = [
       pkgs.cdrkit
       pkgs.openssl
@@ -36,6 +36,8 @@ let
         cloud_file("/run/windbreak/identity/group", "group", "0444"),
         cloud_file("/run/windbreak/keyring/key", "key", "0440"),
     ]
+    for path, source, mode in ${builtins.toJSON (map (f: [ f.path (toString f.source) f.mode ]) extraFiles)}:
+        files.append(cloud_file(path, source, mode))
     if ${if tls then "True" else "False"}:
         files += [
             cloud_file("/run/kyber-tls/tls.crt", "tls.crt", "0440"),
