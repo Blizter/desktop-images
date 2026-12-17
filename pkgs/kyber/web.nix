@@ -52,6 +52,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   env = {
     CARGO_NET_OFFLINE = "true";
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"; # see kynput.nix
     VERGEN_GIT_DESCRIBE = version;
     RUSTFLAGS = "--cfg=web_sys_unstable_apis";
   };
