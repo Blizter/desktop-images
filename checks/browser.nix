@@ -64,6 +64,8 @@ let
       print("CHROMIUM log\n" + client.succeed("tail -30 /tmp/chromium.log"))
       print("DESKTOP kycontroller log\n" + desktop.succeed("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -E 'kycontroller|kymux|kycom|Session|stream' | tail -40 | cut -c1-240"))
       client.copy_from_machine("/tmp/web.png", "")
+      os.makedirs("/build/screens", exist_ok=True)
+      subprocess.run(["cp", f"{out}/web.png", "/build/screens/"], check=False)
       probe = json.loads(client.succeed("cat /tmp/probe.json"))
       print("BROWSER samples:", json.dumps(probe["samples"], indent=1)[:3000])
       screenshot = f"{out}/web.png"

@@ -36,6 +36,7 @@ class Cdp:
             head += self.sock.recv(1)
         self.buffer = b""
         self.counter = 0
+        self.events = []
 
     def _read(self, count):
         while len(self.buffer) < count:
@@ -76,6 +77,23 @@ class Cdp:
             answer = json.loads(self._message())
             if answer.get("id") == self.counter:
                 return answer
+            method = answer.get("method", "")
+            params = answer.get("params", {})
+            if method == "Runtime.consoleAPICalled":
+                text = " ".join(str(arg.get("value", arg.get("description", ""))) for arg in params.get("args", []))
+                self.events.append(f"console.{params.get('type')}: {text}"[:400])
+            elif method == "Runtime.exceptionThrown":
+                details = params.get("exceptionDetails", {})
+                self.events.append(f"exception: {details.get('text')} {details.get('exception', {}).get('description', '')}"[:400])
+            elif method == "Log.entryAdded":
+                entry = params.get("entry", {})
+                self.events.append(f"log.{entry.get('level')}: {entry.get('text')} {entry.get('url', '')}"[:400])
+            elif method == "Network.webSocketCreated" or method == "Network.webTransportCreated":
+                self.events.append(f"{method}: {params.get('url')}")
+            elif method == "Network.webTransportClosed":
+                self.events.append(f"{method}: {params}")
+            elif method == "Network.loadingFailed":
+                self.events.append(f"loadingFailed: {params.get('errorText')} {params.get('blockedReason', '')}"[:300])
 
 
 SCRIPT = """
@@ -108,6 +126,8 @@ def main():
     out = {"samples": []}
     cdp.call("Page.enable")
     cdp.call("Runtime.enable")
+    cdp.call("Log.enable")
+    cdp.call("Network.enable")
     out["navigate"] = cdp.call("Page.navigate", url=url).get("result")
     started = time.monotonic()
     while time.monotonic() - started < seconds:
@@ -116,9 +136,14 @@ def main():
         value = answer.get("result", {}).get("result", {}).get("value")
         out["samples"].append({"at": round(time.monotonic() - started), "page": json.loads(value) if value else answer})
         print(json.dumps(out["samples"][-1]), file=sys.stderr, flush=True)
+        # Events arrive while a call is waiting for its answer: collect them with a cheap call.
+        cdp.call("Runtime.evaluate", expression="1")
     image = cdp.call("Page.captureScreenshot", format="png")
     with open(shot, "wb") as handle:
         handle.write(base64.b64decode(image["result"]["data"]))
+    out["events"] = cdp.events[:80]
+    for event in out["events"]:
+        print("EVENT", event, file=sys.stderr, flush=True)
     print(json.dumps(out))
 
 
