@@ -506,7 +506,10 @@ let
                   elif "LibreOffice Writer" in windows or "Untitled" in windows:
                       break
                   time.sleep(4)
-              machine.wait_until_succeeds("as-desktop xdotool getactivewindow getwindowname | grep -q 'Untitled'", timeout=timedelta(seconds=60))
+              # The recovered document's window exists; the window manager need not have focused it yet.
+              machine.wait_until_succeeds("as-desktop xdotool search --name 'Untitled 1'", timeout=timedelta(seconds=60))
+              machine.succeed("as-desktop bash -c 'xdotool search --name \"Untitled 1\" | head -1 | xargs -I{} xdotool windowactivate --sync {}'")
+              machine.wait_until_succeeds("as-desktop xdotool getactivewindow getwindowname | grep -q 'Untitled'", timeout=timedelta(seconds=30))
               screenshot(machine, f"recovered-{machine.name}")
               recovered[machine.name] = writer_text(machine)
               print(f"RECOVERED on {machine.name}: {recovered[machine.name]!r}")
