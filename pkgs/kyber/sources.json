@@ -240,6 +240,11 @@
     "url": "https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js",
     "sha256": "48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a"
   },
+  "sdl2": {
+    "version": "2.32.8",
+    "url": "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.8.tar.gz",
+    "sha256": "dd35e05644ae527848d02433bec24dd0ea65db59faecf1a0e5d1880c533dac2c"
+  },
   "locks": {
     "kymedia": "05886873090d680d46e9b64c2baeed4111050b012be8b681916346a815a31418",
     "kynput": "2d94a41711a23b2c7bfb6583bfcf27b337b91f5f3ede81d5d6b7f2efeb9904fe",
@@ -253,10 +258,5 @@
     "kyctl": "sha256-jJ3OQ036bydfeAXqyERp9YMfFZhkVaxn7OdpvWbt/7E=",
     "web": "sha256-1Mq3u2ReeSWlwySdSMYgBGlORplmnZmTZ2nkOs4qzR4=",
     "pnpm": "sha256-z3QbKIU4te4UOyNOLs8tWibwRWNpzak8JxadW+asVSk="
-  },
-  "sdl2": {
-    "version": "2.32.8",
-    "url": "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.8.tar.gz",
-    "sha256": "dd35e05644ae527848d02433bec24dd0ea65db59faecf1a0e5d1880c533dac2c"
   }
 }
