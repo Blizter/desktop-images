@@ -125,7 +125,6 @@ let
     nodes.longport = mkFail { name = "longport"; extra = "KYBER_DATAPLANE_PORT=1234567\n"; };
     testScript = ''
       import time
-      from datetime import timedelta
 
       failures = []
 
