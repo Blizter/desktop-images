@@ -5,7 +5,7 @@
 # opens the web client through port forwards (TCP and UDP 8443) and `kyber_cycles.py` times sessions
 # over WebSocket. The Debian image has no shell for us: the browser's console is the evidence.
 #
-# Run: debian-compare QCOW2 ITERATIONS   (on a machine with /dev/kvm; writes one JSON line per iteration)
+# Run: debian-compare QCOW2 ITERATIONS CYCLES   (on a machine with /dev/kvm; writes one JSON line per iteration)
 { self, pkgs }:
 
 let
@@ -34,6 +34,7 @@ in
     export PATH=${pkgs.lib.makeBinPath [ pkgs.qemu_kvm pkgs.coreutils pkgs.chromium python pkgs.procps pkgs.gnugrep ]}:$PATH
     qcow=$1
     iterations=''${2:-10}
+    cycles=''${3:-30}
     work=$(mktemp -d /var/tmp/debian-compare.XXXXXX)
     ${python}/bin/python3 ${idpServer} ${idp} &
     idp_pid=$!
