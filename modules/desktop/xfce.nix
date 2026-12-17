@@ -504,10 +504,13 @@ in
       default = "${logout}/bin/windbreak-desktop-logout";
       readOnly = true;
       description = ''
-        Asks Xfce to log out without a prompt, run as uid 1000 while the session runs. Programs
-        that speak X session management (XSMP) are asked to quit and may show their own "save?"
-        dialog; others are left to the stop sequence's SIGTERM. Unsaved documents are not saved
-        by Xfce: LibreOffice keeps a recovery copy in the home and offers it at the next start.
+        Asks Xfce to log out now (`xfce4-session-logout --logout --fast`), run as uid 1000 while the
+        session runs. Xfce shows no prompt and does not save the session. Observed in the VM test:
+        a LibreOffice Writer with unsaved text is not an XSMP session client here (the session
+        manager's client list does not grow), so it gets no save request; the log-out is not held by
+        any dialog, the document is lost, and nothing is offered at the next start. Programs that do
+        register as session clients are asked to save first and may delay the log-out (only Writer
+        was tested).
       '';
     };
     launchers = lib.mkOption {
