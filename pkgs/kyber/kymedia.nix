@@ -201,6 +201,12 @@ stdenv.mkDerivation {
       cargo build -p kyavserver --release
     install -D target/release/kyavserver $out/bin/kyavserver
 
+    # Only what runs, as the Dockerfile left it: no headers, pkg-config files or static libraries.
+    # (The zlib wrap's lib64 is merged first; nixpkgs' fixup cannot merge a non-empty one.)
+    if [ -d $out/lib64 ]; then cp -an $out/lib64/. $out/lib/ && rm -rf $out/lib64; fi
+    rm -rf $out/include $out/share/doc $out/share/man $out/lib/pkgconfig
+    find $out/lib -name '*.a' -delete
+
     runHook postBuild
   '';
 
