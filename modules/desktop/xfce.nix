@@ -395,6 +395,15 @@ let
         chmod u+w "$HOME/.config/xfce4/panel/launcher-${toString id}/${launcher}"
       '') launcherIds cfg.launchers)}
 
+      # Defaults for programs that ask first-run questions; a file the user already has is left alone.
+      ${lib.concatStrings (lib.mapAttrsToList (relative: source: ''
+        if [ ! -e "$HOME/${relative}" ]; then
+          mkdir -p "$(dirname "$HOME/${relative}")"
+          cp ${source} "$HOME/${relative}"
+          chmod u+w "$HOME/${relative}"
+        fi
+      '') cfg.homeDefaults)}
+
       xorg_pid="" session_pid="" bus_pid=""
       cleanup() {
         trap - EXIT
@@ -508,6 +517,11 @@ in
       type = lib.types.listOf lib.types.path;
       default = [ ];
       description = "Further desktop files to hide from every menu, as store paths.";
+    };
+    homeDefaults = lib.mkOption {
+      type = lib.types.attrsOf lib.types.path;
+      default = { };
+      description = "Files copied into the home at session start when absent: path relative to the home, and the source.";
     };
     autostart = lib.mkOption {
       type = lib.types.attrsOf lib.types.lines;

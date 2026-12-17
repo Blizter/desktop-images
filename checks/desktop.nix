@@ -376,16 +376,17 @@ let
 
       # --- A user logs out from the Start menu with an unsaved document open: what happens
       office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"unsaved text\"'")
+      time.sleep(1)
       screenshot("before-logout")
       logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
       assert logout_command == "xfce4-session-logout --logout --fast", logout_command
       t_logout = time.monotonic()
       office.execute(f"as-desktop {logout_command}")
-      time.sleep(6)
+      time.sleep(1)
       try:
-          screenshot("logout-after-6s")
+          screenshot("logout-after-1s")
       except Exception as error:
-          print("LOGOUT no screenshot after 6 s:", error)
+          print("LOGOUT no screenshot after 1 s:", error)
       try:
           office.wait_for_shutdown(timeout=timedelta(seconds=90))
       except Exception:
