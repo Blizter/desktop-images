@@ -390,18 +390,18 @@ let
           if shown:
               time.sleep(3)
               screenshot(machine, f"recovery-{machine.name}")
-              # The window may not have the focus (the Nextcloud sign-in window is also open): Return goes
-              # to the Document Recovery dialog's default button, "Start Recovery", then to "Finish".
-              keys = ["Return", "Tab Tab Return", "alt+s", "Down Return", "space", "Tab space", "Return", "Return"]
-              for step in range(16):
+              # As a user would: the document is ticked ("Not recovered yet"), Tab moves from the list to
+              # "Recover Selected", Return presses it; what follows (a "Finish" button) takes Return too.
+              # (Return in the list itself only toggles the tick: the first run learnt that.)
+              keys = ["Tab Return"] + ["Return"] * 7
+              for step in range(8):
                   windows = machine.execute("as-desktop wmctrl -l")[1]
                   print(f"RECOVERY step {step} on {machine.name}:\n" + windows)
                   if "Recovery" in windows:
                       key = keys[step % len(keys)]
                       print(f"RECOVERY keys on {machine.name}: {key}; focus before:", machine.execute("as-desktop xdotool getwindowfocus getwindowname")[1].strip())
                       machine.execute(f"as-desktop bash -c 'xdotool search --name \"Document Recovery\" | head -1 | xargs -I{{}} xdotool windowactivate --sync {{}} key {key}'")
-                      if step < 3:
-                          screenshot(machine, f"recovery-{machine.name}-{step}")
+                      screenshot(machine, f"recovery-{machine.name}-{step}")
                   elif "LibreOffice Writer" in windows or "Untitled" in windows:
                       break
                   time.sleep(4)
