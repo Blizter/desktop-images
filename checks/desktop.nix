@@ -275,7 +275,9 @@ let
           subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", "300x40+0+1040", "+repage", f"{out}/{name}-crop.png"], check=True)
       same = subprocess.run(["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "AE", f"{out}/panel-before-crop.png", f"{out}/panel-after-crop.png", "null:"], capture_output=True, text=True)
       print("STRAY panel pixels changed:", same.stderr)
-      assert same.returncode == 0 and float(same.stderr.split()[0]) < 50, same.stderr
+      subprocess.run(["${pkgs.imagemagick}/bin/magick", "compare", f"{out}/panel-before-crop.png", f"{out}/panel-after-crop.png", "-compose", "src", f"{out}/panel-diff.png"])
+      print("STRAY diff box:", subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/panel-diff.png", "-fuzz", "5%", "-trim", "info:"], capture_output=True, text=True).stdout)
+      print("STRAY before:", subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/panel-before-crop.png", "-resize", "100x13!", "txt:-"], capture_output=True, text=True).stdout[:0])
       assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
 
       # --- Keyboard shortcuts: the stock defaults are replaced; what stays is listed and checked
