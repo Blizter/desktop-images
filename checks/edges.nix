@@ -105,12 +105,12 @@ let
     # service records what happened into the directory shared with the host.
     systemd.services.windbreak-test-recorder = {
       wantedBy = [ "multi-user.target" ];
-      path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils pkgs.nettools ];
+      path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
       script = ''
-        journalctl -f -n all -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/shared/$(hostname).journal &
+        journalctl -f -n all -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/shared/${name}.journal &
         while true; do
-          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/shared/$(hostname).events
-          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/shared/$(hostname).events
+          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/shared/${name}.events
+          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/shared/${name}.events
           sleep 0.2
         done
       '';
@@ -157,13 +157,16 @@ let
       start_all()
       for machine in [notls, noidp]:
           machine.wait_for_unit("windbreak-seed.service")
-      for machine, needle in [(notls, "cannot read"), (noidp, "")]:
+      for machine, needle in [(notls, "cannot read"), (noidp, "JWKS")]:
           seen, took = watch_until_off(machine, 150)
-          print(f"{machine.name}: end of the VM after {took:.1f} s; journal at the last look:\n{seen["journal"] if seen else None}")
+          if seen:
+              print(f"{machine.name}: end of the VM after {took:.1f} s; the lines that say why:\n" + "\n".join(l for l in seen["journal"].splitlines() if re.search("windbreak-kyber|JWKS|nvalid|exited|the session is down|cannot|stopp", l)))
+          else:
+              print(f"{machine.name}: the VM was still up after {took:.1f} s")
           check(f"{machine.name}: the VM powers off by itself", seen is not None, f"{took:.1f}")
           if seen is not None:
               check(f"{machine.name}: nothing ever listened on 8443", not seen["listened"])
-              check(f"{machine.name}: the desktop unit started once (no restart loop)", len(seen["starts"]) <= 1, str(seen["starts"]))
+              check(f"{machine.name}: the desktop unit started exactly once (no restart loop)", len(seen["starts"]) == 1, str(seen["starts"]))
               check(f"{machine.name}: the unit said why" + (f" ({needle})" if needle else ""), needle in seen["journal"], seen["journal"][-300:])
 
       badport.wait_for_unit("windbreak-seed.service")

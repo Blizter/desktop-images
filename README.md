@@ -486,29 +486,38 @@ token for the allowed subject opens a session.
 
 #### Ending a session
 
-A stop (`systemctl stop windbreak-desktop`, which the operator does at the idle and maximum-duration
-limits; `KillMode=mixed` sends SIGTERM to the script alone) runs, inside `windbreak.session.stopBudget`
-(25 s; the unit's own timeout, 60 s, is the backstop):
+The operator ends a session with Incus: `Stop` (windbreak `provider.go`, 90 s) asks the guest to shut down,
+which for a VM is ACPI's power button. The image maps the button to a power-off
+(`services.logind.settings.Login.HandlePowerKey = "poweroff"`); systemd then stops `windbreak-desktop.service`,
+and the unit's stop sequence runs (`KillMode=mixed` sends SIGTERM to the script alone). Xfce and
+`xfce4-power-manager` do not see the button: the image has no power daemon, and the test shows that the
+button opened no window (no log-out or shutdown dialog). `systemctl stop windbreak-desktop` takes the same
+path from the unit on. The sequence runs inside `windbreak.session.stopBudget` (25 s, a positive integer;
+the unit's own timeout, 60 s, is the backstop):
 
 1. a notification: "This desktop is closing now";
-2. `org.xfce.Session.Manager.Checkpoint` (best effort, 3 s): accepted; no effect was observed on Writer,
-   Firefox or Element;
-3. the log-out (`xfce4-session-logout --logout --fast`), and up to 8 s for `xfce4-session` to end: clients
-   that are XSMP session clients are asked to save here;
-4. SIGTERM to every other process of the unit that is not X, the bus, a service, a daemon a hook asked to
+2. the log-out (`xfce4-session-logout --logout --fast`), and up to 8 s for `xfce4-session` to end: clients
+   that are XSMP session clients are asked to save here. (An earlier step called Xfce's `Checkpoint`; it had
+   no observable effect and is removed.)
+3. SIGTERM to every other process of the unit that is not X, the bus, a service, a daemon a hook asked to
    keep (`$WINDBREAK_KEEP_PIDS`: the keyring) or named in `windbreak.desktop.keepOnStop` (the settings
    services and the notification daemon), then up to 12 s for them to exit. Each is logged;
-5. SIGTERM to the services, to the keyring, to the bus and X; then a sweep of what is left (a hook's
+4. SIGTERM to the services, to the keyring, to the bus and X; then a sweep of what is left (a hook's
    sleeping child, which `KillMode=mixed` would wait for until the unit's timeout), then the marker
-   `~/.local/state/windbreak/clean-stop` (the time), written only when every application exited on SIGTERM
-   in time. The next session removes it when it starts.
+   `~/.local/state/windbreak/clean-stop` (the time). The next session removes it when it starts.
 
-The menu's log-out takes the same steps from 4 on (step 3 is Xfce's own). Every wait is bounded by the stop
-budget; what remains is killed by the unit. Observed in the test (shared builder, KVM): Writer, Firefox,
-Element and Nextcloud open, `systemctl stop`: the session was down 11 to 14 s after the request, the VM
-off 17.5 to 21.1 s after it (6 runs), and every process had exited on SIGTERM (none logged as "still running");
-the menu's log-out with Writer open: down 2 s, VM off 6.6 to 7.9 s. Before the stop sequence existed
-(`KillMode=mixed` alone) Firefox and Element got only SIGKILL.
+The sequence logs to the journal and to `~/.local/state/windbreak/last-stop.log`. **The marker means every
+application _exited_ after SIGTERM within the stop budget, not that it exited cleanly:** Element's Electron
+process ends with SIGILL (signal 4) after SIGTERM, in every test run with Element open (at least 8 seen), and
+still counts. Whether that loses Element data was not tested.
+
+The test (`session-office`, two nodes, one streaming and one not) sends `system_powerdown` through the QEMU
+monitor, the equivalent of the ACPI button, and asserts, on the log the stopped session left (read after the
+reboot): the order "stop requested, warning shown, log-out requested, `xfce4-session` ended, SIGTERM
+application, stopping the services, stopping the bus and X, the session is down", a SIGTERM to Writer (and, on
+the second node, Firefox, Element), the marker, and the VM off within 60 s. Observed (builder, KVM,
+Writer, Firefox, Element and Nextcloud open): the VM was off **9.0 s** (streaming node) and **9.5 s**
+(second node) after the button. The menu's log-out ends the session the same way from step 3 on.
 
 #### Unsaved work
 
@@ -519,9 +528,9 @@ log-out, and left no recovery copy. Two changes, tested together (`checks/sessio
   `AutoSave/Enabled=true` and `AutoSave/TimeIntervall=1` into the home's `registrymodifications.xcu` at each
   start, adding what the profile lacks and leaving what the user (or LibreOffice) already set. Observed:
   with text typed and a minute waited, `backup/untitled_001.odt` exists (9.5 KB).
-- **Stop sequence:** step 4 above gives Writer a SIGTERM and time to exit.
+- **Stop sequence:** step 3 above gives Writer a SIGTERM and time to exit.
 
-What a user gets back, tested after the menu's log-out and after `systemctl stop`, each with unsaved text in
+What a user gets back, tested after the power button, with unsaved text in
 a new Writer document: at the next start the **Document Recovery** window offers "Untitled 1", "Recover
 Selected" opens it, and it holds the text typed **before the last autosave**. The text typed after it
 (here about ten seconds before the end) is **lost**: SIGTERM did not trigger a save (the backup file kept its
@@ -605,10 +614,13 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - Input: a client's keyboard and pointer reach X through XTEST; the probe starts the input service but sends
   no input. The web client's input in the browser test is not exercised either.
 - Kyber stops with the session if its identity provider cannot be reached at start.
-- gnome-keyring 50: reading a collection's `Locked` property over a fresh D-Bus connection that had opened
-  no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
-  seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
-  session does not restart the keyring, and what a user would see after such a crash was not tested.
+- **gnome-keyring 50 aborts on one kind of read** (`KNOWN-LIMIT` in `session-office`, kept as an observation, not
+  fixed): reading a collection's `Locked` property over a fresh D-Bus connection that opened no session makes
+  `gnome-keyring-daemon` abort (assertions in `gkd_secret_service_get_pkcs11_session`); libsecret clients do
+  not ask that way. It happened in 1 of the 2 runs of the final test (which asks 4 to 8 times); earlier, once in about 8. After the abort the daemon is
+  gone and the secret stored before is **not served**: D-Bus activation of `org.freedesktop.secrets` fails ("Failed
+  to execute program org.freedesktop.secrets"; a new daemon would have no password). The session does not
+  restart the keyring. What a user would see in Element after it was not tested.
 - **`browser-office` is not stable, and its picture is not asserted.** The browser path works end to end, but
   on the shared builder the client VM cannot keep up: Chromium's main thread sits at about 98 % of a CPU
   decoding 1080p in software, `VideoFrames have been skipped`, and the page answers DevTools calls up to
@@ -621,10 +633,6 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   difference from the X screen without asserting them (0.015 normalised RMSE on a still desktop; 0.33 to
   0.43 when the last painted frame was older than the desktop). It is a probe of the browser path, not a
   gate; the WebSocket probe in `session-office` is the stable proof of encoded video.
-- gnome-keyring 50: reading a collection's `Locked` property over a fresh D-Bus connection that had opened
-  no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
-  seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
-  session does not restart the keyring, and what a user would see after such a crash was not tested.
 - **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
   status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
   default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
