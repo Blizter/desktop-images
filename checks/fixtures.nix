@@ -3,7 +3,8 @@
 
 let
   # The operator's settings disc. `sessionEnv` is the content of /etc/windbreak/session.env.
-  mkSeed = name: sessionEnv: networkConfig: pkgs.runCommand name {
+  mkSeed = name: sessionEnv: networkConfig: mkSeedWith { inherit name sessionEnv networkConfig; };
+  mkSeedWith = { name, sessionEnv, networkConfig, tls ? true }: pkgs.runCommand name {
     nativeBuildInputs = [
       pkgs.cdrkit
       pkgs.openssl
@@ -34,9 +35,12 @@ let
         cloud_file("/run/windbreak/identity/passwd", "passwd", "0444"),
         cloud_file("/run/windbreak/identity/group", "group", "0444"),
         cloud_file("/run/windbreak/keyring/key", "key", "0440"),
-        cloud_file("/run/kyber-tls/tls.crt", "tls.crt", "0440"),
-        cloud_file("/run/kyber-tls/tls.key", "tls.key", "0440"),
     ]
+    if ${if tls then "True" else "False"}:
+        files += [
+            cloud_file("/run/kyber-tls/tls.crt", "tls.crt", "0440"),
+            cloud_file("/run/kyber-tls/tls.key", "tls.key", "0440"),
+        ]
     (out / "iso/user-data").write_text("#cloud-config\n" + json.dumps({"write_files": files}))
     PY
     cat >$out/iso/meta-data <<'EOF'
@@ -140,6 +144,27 @@ let
     (out / "token-other-subject").write_text(mint("someone-else", "windbreak-desktop", 4070908800))
     (out / "token-other-audience").write_text(mint("test-subject", "another-client", 4070908800))
     (out / "token-expired").write_text(mint("test-subject", "windbreak-desktop", 1767225601))
+
+    # Tokens a verifier must refuse: another issuer (signed with the right key), no signature at all
+    # (alg none), an HMAC made with the public key's modulus as the secret (the classic confusion), and
+    # a signature by a foreign key that carries the right key id.
+    import hashlib, hmac
+    def claims_for(iss):
+        return b64(json.dumps({"iss": iss, "sub": "test-subject", "aud": "windbreak-desktop", "azp": "windbreak-desktop", "iat": 1767225600, "exp": 4070908800}).encode())
+
+    def sign_with(key, head, iss):
+        c = claims_for(iss)
+        return f"{head}.{c}.{b64(key.sign(f'{head}.{c}'.encode(), padding.PKCS1v15(), hashes.SHA256()))}"
+
+    (out / "token-wrong-issuer").write_text(sign_with(signing, header, "https://localhost:9443/realms/other"))
+    none_header = b64(json.dumps({"alg": "none", "typ": "JWT"}).encode())
+    (out / "token-alg-none").write_text(f"{none_header}.{claims_for(issuer)}.")
+    hs_header = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "test"}).encode())
+    hs_body = f"{hs_header}.{claims_for(issuer)}"
+    secret = signing.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    (out / "token-hs256").write_text(f"{hs_body}.{b64(hmac.new(secret, hs_body.encode(), hashlib.sha256).digest())}")
+    foreign = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (out / "token-foreign-key").write_text(sign_with(foreign, header, issuer))
     PY
   '';
 
@@ -159,5 +184,5 @@ let
   '';
 in
 {
-  inherit seed emptyHome mkSeed mkNetwork defaultNetwork idp idpServer;
+  inherit seed emptyHome mkSeed mkSeedWith mkNetwork defaultNetwork idp idpServer;
 }

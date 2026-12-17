@@ -84,15 +84,15 @@ class Cdp:
             if method == "Runtime.consoleAPICalled":
                 text = " ".join(str(arg.get("value", arg.get("description", ""))) for arg in params.get("args", []))
                 if "[Audio] Buffering" not in text:
-                    self.events.append(f"console.{params.get('type')}: {text}"[:400])
+                    self.events.append(f"{time.time():.3f} console.{params.get('type')}: {text}"[:400])
             elif method == "Runtime.exceptionThrown":
                 details = params.get("exceptionDetails", {})
-                self.events.append(f"exception: {details.get('text')} {details.get('exception', {}).get('description', '')}"[:400])
+                self.events.append(f"{time.time():.3f} exception: {details.get('text')} {details.get('exception', {}).get('description', '')}"[:400])
             elif method == "Log.entryAdded":
                 entry = params.get("entry", {})
-                self.events.append(f"log.{entry.get('level')}: {entry.get('text')} {entry.get('url', '')}"[:400])
+                self.events.append(f"{time.time():.3f} log.{entry.get('level')}: {entry.get('text')} {entry.get('url', '')}"[:400])
             elif method == "Network.webSocketCreated" or method == "Network.webTransportCreated":
-                self.events.append(f"{method}: {params.get('url')}")
+                self.events.append(f"{time.time():.3f} {method}: {params.get('url')}")
             elif method == "Network.webTransportClosed":
                 self.events.append(f"{method}: {params}")
             elif method == "Network.loadingFailed":

@@ -38,7 +38,7 @@ in
 rec {
   inherit seed seedUserNet seedWithEnv mkNetwork defaultNetwork sessionEnv idp;
   mkNode = persistentHome: mkNodeWith { inherit persistentHome; seedDisc = seed; };
-  mkNodeWith = { persistentHome, seedDisc, cores ? 4 }: {
+  mkNodeWith = { persistentHome, seedDisc, cores ? 4, memory ? 6144, withIdp ? true }: {
     imports = with self.nixosModules; [
       appliance
       session
@@ -51,7 +51,7 @@ rec {
     ];
     virtualisation.graphics = false;
     virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
-    virtualisation.memorySize = 6144;
+    virtualisation.memorySize = memory;
     virtualisation.cores = cores;
     virtualisation.qemu.options = [
       "-device virtio-scsi-pci,id=scsi0"
@@ -67,7 +67,7 @@ rec {
     security.pki.certificateFiles = [ "${idp}/ca.crt" ];
     systemd.services.windbreak-test-idp = {
       description = "Test stand-in for the realm's identity provider";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = if withIdp then [ "multi-user.target" ] else [ ];
       before = [ "windbreak-desktop.service" ];
       serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${idpServer} ${idp}";
     };
@@ -86,6 +86,9 @@ rec {
         ExecStart = pkgs.writeShellScript "windbreak-test-marker" ''
           if [ -e /home/user/.local/state/windbreak/clean-stop ]; then
             cp /home/user/.local/state/windbreak/clean-stop /run/clean-stop-at-boot
+          fi
+          if [ -e /home/user/.local/state/windbreak/last-stop.log ]; then
+            cp /home/user/.local/state/windbreak/last-stop.log /run/last-stop-at-boot
           fi
         '';
       };

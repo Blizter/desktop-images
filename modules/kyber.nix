@@ -15,8 +15,31 @@ let
   # and the sound stops for the rest of the connection (work/start-desktop).
   audio = pkgs.writeShellScript "windbreak-audio" ''
     exec ${pkgs.pulseaudio}/bin/pulseaudio --daemonize=no --exit-idle-time=-1 --realtime=no \
-      --high-priority=no -n --load=module-native-protocol-unix \
+      --high-priority=no --disallow-module-loading -n --load=module-native-protocol-unix \
       --load="module-null-sink sink_name=desktop rate=48000 sink_properties=device.description=Desktop"
+  '';
+
+  ports = cfg.dataplanePorts;
+  # The operator gives every exposed session its own UDP port for the stream (windbreak's
+  # --stream-ports, vms.go: KYBER_DATAPLANE_PORT, written with the TLS pair). Kyber listens on it, so the
+  # firewall must accept exactly that port. Debian's VM image has no firewall at all (the network
+  # fence is outside the VM); this image keeps one and opens the one port.
+  dataplaneFirewall = pkgs.writeShellScript "windbreak-dataplane-port" ''
+    set -eu
+    port=$(${pkgs.gnused}/bin/sed -n 's/^KYBER_DATAPLANE_PORT=//p' /etc/windbreak/session.env | ${pkgs.coreutils}/bin/tail -n 1)
+    [ -n "$port" ] || { echo "windbreak-dataplane-port: no KYBER_DATAPLANE_PORT: the stream stays on UDP 8443"; exit 0; }
+    case $port in
+      "" | *[!0-9]* | 0*) echo "windbreak-dataplane-port: KYBER_DATAPLANE_PORT is not a port number: $port" >&2; exit 1 ;;
+    esac
+    if [ "$port" -ne 8443 ] && { [ "$port" -lt ${toString ports.from} ] || [ "$port" -gt ${toString ports.to} ]; }; then
+      echo "windbreak-dataplane-port: UDP port $port is outside ${toString ports.from}-${toString ports.to}" >&2
+      exit 1
+    fi
+    [ "$port" -ne 8443 ] || exit 0
+    iptables=${pkgs.iptables}/bin/iptables
+    $iptables -w -C nixos-fw -p udp --dport "$port" -j nixos-fw-accept 2>/dev/null \
+      || $iptables -w -I nixos-fw 1 -p udp --dport "$port" -j nixos-fw-accept
+    echo "windbreak-dataplane-port: UDP $port accepted"
   '';
 
   tomlBool = value: if value then "true" else "false";
@@ -66,8 +89,13 @@ let
       esac
       case ''${KYBER_DATAPLANE_PORT:-} in
       "") dataplane="" ;;
-      *[!0-9]*) echo "windbreak-kyber: KYBER_DATAPLANE_PORT must be a port number" >&2; exit 1 ;;
-      *) dataplane="dataplane_port = $KYBER_DATAPLANE_PORT" ;;
+      *[!0-9]* | 0*) echo "windbreak-kyber: KYBER_DATAPLANE_PORT must be a port number" >&2; exit 1 ;;
+      *)
+        if [ "$KYBER_DATAPLANE_PORT" -ne 8443 ] && { [ "$KYBER_DATAPLANE_PORT" -lt ${toString ports.from} ] || [ "$KYBER_DATAPLANE_PORT" -gt ${toString ports.to} ]; }; then
+          echo "windbreak-kyber: KYBER_DATAPLANE_PORT is outside ${toString ports.from}-${toString ports.to}, which the firewall opens" >&2
+          exit 1
+        fi
+        dataplane="dataplane_port = $KYBER_DATAPLANE_PORT" ;;
       esac
       tls_cert=''${KYBER_TLS_CERT:-/run/kyber-tls/tls.crt}
       tls_key=''${KYBER_TLS_KEY:-/run/kyber-tls/tls.key}
@@ -75,6 +103,7 @@ let
         [ -r "$file" ] || { echo "windbreak-kyber: cannot read $file (the operator's TLS pair)" >&2; exit 1; }
       done
 
+      umask 077 # the config names the realm and the allowed subject: the file is 600, its directory 700
       mkdir -p /tmp/kyber
       chmod 700 /tmp/kyber
       config=/tmp/kyber/kyber_config.toml
@@ -153,6 +182,18 @@ in
       type = lib.types.package;
       description = "The Kyber package (pkgs/kyber).";
     };
+    dataplanePorts = {
+      from = lib.mkOption {
+        type = lib.types.port;
+        default = 20000;
+        description = "First UDP port the operator may give a session's stream (windbreak's --stream-ports).";
+      };
+      to = lib.mkOption {
+        type = lib.types.port;
+        default = 20999;
+        description = "Last of them. The image opens the one port a session is given, and refuses one outside the range.";
+      };
+    };
     encoder = lib.mkOption {
       type = lib.types.enum [ "x264" ];
       default = "x264";
@@ -179,6 +220,60 @@ in
       }
     ];
 
+    systemd.services.windbreak-dataplane-port = {
+      description = "Open the UDP port the operator gave this session's stream";
+      after = [ "windbreak-seed.service" "firewall.service" ];
+      requires = [ "windbreak-seed.service" ];
+      wants = [ "firewall.service" ];
+      before = [ "windbreak-desktop.service" ];
+      wantedBy = [ "windbreak-desktop.service" ];
+      unitConfig.ConditionPathExists = "/etc/windbreak/session.env";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = dataplaneFirewall;
+        StandardOutput = "journal+console";
+        StandardError = "journal+console";
+      };
+    };
+    # No port is no stream: a refused port stops the desktop from starting (the VM stays up, unreachable).
+    systemd.services.windbreak-desktop = {
+      requires = [ "windbreak-dataplane-port.service" ];
+      after = [ "windbreak-dataplane-port.service" ];
+    };
+
+    # The agent is its own unit on a socket systemd holds: a user process cannot take port 8444 while the
+    # agent restarts (or after it was killed), and it is another uid, so the session's user cannot kill or
+    # debug it. It reaches X through an `xhost` grant the desktop makes for it.
+    users.users.windbreak-agent = {
+      isSystemUser = true;
+      group = "windbreak-agent";
+    };
+    users.groups.windbreak-agent = { };
+    windbreak.desktop.xUsers = [ "windbreak-agent" ];
+    systemd.sockets.windbreak-agent = {
+      description = "The session agent's port, held by systemd";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "8444" ];
+    };
+    systemd.services.windbreak-agent = {
+      description = "The session agent: who is connected, and since when they gave no input";
+      requires = [ "windbreak-agent.socket" ];
+      after = [ "windbreak-agent.socket" ];
+      serviceConfig = {
+        User = "windbreak-agent";
+        Group = "windbreak-agent";
+        ExecStart = agent;
+        Environment = "DISPLAY=:0";
+        Restart = "always";
+        RestartSec = "1s";
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+      };
+    };
+
     windbreak.desktop.hooks.services = [
       {
         name = "audio";
@@ -187,12 +282,6 @@ in
       {
         name = "kyber";
         command = "${start}/bin/windbreak-kyber";
-      }
-      {
-        # Without it the operator just stops seeing who is connected: not a reason to end the session.
-        name = "agent";
-        command = agent;
-        essential = false;
       }
     ];
   };

@@ -35,7 +35,7 @@ let
         address = "${nodes.desktop.networking.primaryIPAddress}"
         token = open("${idp}/token").read().strip()
         results = []
-        KEY = r"config packet|Session started|Start streaming|Start video|encoder|x264|Last client|keyframe|IDR|intra|Send config|Streaming started|Video|video"
+        KEY = r"config packet|Session started|Start Kymux|Start video|Start audio|Start Audio|Start Video|Last client|frame=   0 |Connection received|libx264 - profile|Encoder initialized|kyavserver - Using|Start Inputservice|ERROR|WARN"
 
         start_all()
         for index in range(${toString iterations}):
@@ -65,14 +65,16 @@ let
                     if line.startswith('{"at"') and '"w": 1920, "h": 1080' in line:
                         first = json.loads(line)["at"]
                         break
+                events = client.execute("grep -a '^EVENT' /tmp/probe.err | grep -a -i -E 'video|codec|keyframe|canvas|webtransport|Session started|Streaming|first|skipped' | cut -c1-200")[1]
+                print(f"ITERATION {index} CLIENT EVENTS (epoch seconds)\n" + events)
                 row["browser_first_picture_s"] = first
                 row["browser_streaming"] = "Streaming" in err
             if ${toString cycles} > 0:
-                out = desktop.execute("python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>/dev/null")[1]
+                out = desktop.execute("${pkgs.python3}/bin/python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>/dev/null")[1]
                 cyc = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
                 row["ws_first_video_s"] = [c.get("first_video_s") for c in cyc]
                 row["ws_first_audio_s"] = [c.get("first_audio_s") for c in cyc]
-            journal = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o short-monotonic | grep -v actix_web | grep -E '%s' | cut -c1-220" % KEY)[1]
+            journal = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -v 'actix_web\\|quinn\\|h2::' | grep -E '%s' | cut -c1-200" % KEY)[1]
             print(f"ITERATION {index} SERVER LOG\n" + journal)
             row["server_config_packets"] = len(re.findall(r"onfig packet", journal))
             print("RESULT " + json.dumps(row), flush=True)
@@ -87,5 +89,6 @@ let
     };
 in
 {
-  stall-a = mk { name = "stall-a"; iterations = 2; cycles = 6; };
+  stall-a = mk { name = "stall-a"; iterations = 10; cycles = 5; };
+  stall-b = mk { name = "stall-b"; iterations = 10; cycles = 5; desktopCores = 6; clientCores = 2; };
 }

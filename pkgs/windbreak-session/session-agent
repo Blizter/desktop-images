@@ -5,10 +5,16 @@ HTTP: it holds no secret, and the network policy lets only the operator in.
 
 Kyber runs kynputserver (the client's keyboard and pointer) exactly while a client is connected.
 Its input reaches the X server through XTEST (our kynput patch); idle is X's own idle time, so
-that input must reset it: checked on the lab before any profile sets idleTimeout.
+that input must reset it: checked by the VM test (checks/session.nix) through Kyber's input path.
+
+Changes from work/session-agent, for the VM image: the listening socket comes from systemd
+(LISTEN_FDS, socket activation), so the port is held while the agent restarts; and until Kyber is
+running the answer is 503, not {"attached": false}, so the operator's readiness probe waits for the
+desktop's services.
 """
 import json
 import os
+import socket
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -43,6 +49,19 @@ def x_idle():
         return None
 
 
+def ready():
+    """Kyber's controller is running (the desktop's services have started)."""
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() == "kycontroller":
+                        return True
+            except OSError:
+                continue
+    return False
+
+
 def state():
     age = client_age()
     if age is None:
@@ -61,6 +80,9 @@ class State(BaseHTTPRequestHandler):
         if self.path != "/state":
             self.send_error(404)
             return
+        if not ready():
+            self.send_error(503, "the desktop is not up")
+            return
         body = json.dumps(state()).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -73,4 +95,9 @@ class State(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("", 8444), State).serve_forever()
+    activated = os.environ.get("LISTEN_PID") == str(os.getpid()) and os.environ.get("LISTEN_FDS") == "1"
+    server = ThreadingHTTPServer(("", 8444), State, bind_and_activate=not activated)
+    if activated:
+        server.socket.close()
+        server.socket = socket.socket(fileno=3)
+    server.serve_forever()

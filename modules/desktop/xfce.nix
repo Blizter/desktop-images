@@ -349,16 +349,6 @@ let
 
   # ---- The session ---------------------------------------------------------------------------
   preStart = cfg.hooks.preStart;
-  # Ask Xfce's session manager to checkpoint the session (best effort: the kiosk file says
-  # SaveSession=NONE, and the answer is logged either way).
-  checkpoint = ''
-    if timeout 3 busctl --user call org.xfce.SessionManager /org/xfce/SessionManager \
-      org.xfce.Session.Manager Checkpoint s "" >/dev/null 2>&1; then
-      say "session checkpoint accepted"
-    else
-      say "session checkpoint refused or failed"
-    fi
-  '';
   stateEnv = ''. "''${RUNTIME_DIRECTORY:-''${XDG_RUNTIME_DIR:-/run/windbreak-desktop}}/session.env"'';
   logout = pkgs.writeShellApplication {
     name = "windbreak-desktop-logout";
@@ -387,6 +377,7 @@ let
       procps
       systemd
       xfce4-session
+      xhost
       xorg-server
       xset
     ];
@@ -454,7 +445,21 @@ let
       : >"$WINDBREAK_KEEP_PIDS"
 
       # The seconds since the script began, to see where a stop spends its budget.
-      say() { echo "windbreak-desktop-session: [$SECONDS s] $*" >&2; }
+      # While a session ends, the same lines go to a file in the home (the VM has no shell and a stop
+      # leaves no journal behind: this is how a stop is looked at afterwards).
+      stop_log="$HOME/.local/state/windbreak/last-stop.log"
+      stop_logging=0
+      begin_stop_log() {
+        if [ "$stop_logging" -eq 0 ]; then
+          mkdir -p "$(dirname "$stop_log")" 2>/dev/null && : >"$stop_log" 2>/dev/null && stop_logging=1
+        fi
+        return 0
+      }
+      say() {
+        local line="windbreak-desktop-session: [$SECONDS s] $*"
+        echo "$line" >&2
+        if [ "$stop_logging" -eq 1 ]; then echo "$line" >>"$stop_log" 2>/dev/null || true; fi
+      }
 
       # Wait up to $1 seconds, and never past the stop deadline, for the given pids to be gone.
       wait_gone() {
@@ -511,6 +516,7 @@ let
       finish() {
         [ "$finished" -eq 0 ] || return 0
         finished=1
+        begin_stop_log
         local began=$SECONDS pid comm apps=() kept=()
         local spared=" ${lib.concatStringsSep " " cfg.keepOnStop} "
         if [ "$deadline" -eq 0 ]; then deadline=$((SECONDS + budget)); fi
@@ -569,15 +575,21 @@ let
       }
       trap cleanup EXIT
 
-      # A stop request (`systemctl stop`, the operator's path at the idle and maximum-duration
-      # limits): warn, ask the applications to close and the session to end, then finish().
+      # A stop request: the operator stops a VM by pressing its ACPI power button (Incus
+      # `system_powerdown`: the VM has no shell for it and no agent), which logind turns into a
+      # poweroff (HandlePowerKey below), and systemd then stops this unit; `systemctl stop` of the
+      # unit comes here too. Warn, ask the applications to close and the session to end, then finish().
       stop() {
         trap "" TERM INT
         deadline=$((SECONDS + budget))
+        begin_stop_log
         say "stop requested: asking the session to end (budget $budget s)"
-        timeout 3 notify-send -u critical -t 0 "This desktop is closing now" \
-          "Applications are being asked to save and close. What you saved in your home folder is kept." || true
-        ${checkpoint}
+        if timeout 3 notify-send -u critical -t 0 "This desktop is closing now" \
+          "Applications are being asked to save and close. What you saved in your home folder is kept."; then
+          say "warning shown"
+        else
+          say "warning not shown"
+        fi
         timeout 5 windbreak-desktop-logout || say "the log-out request failed"
         say "log-out requested"
         if [ -n "$session_pid" ] && wait_gone 8 "$session_pid"; then
@@ -594,7 +606,7 @@ let
       for _ in $(seq 100); do xset q >/dev/null 2>&1 && break; sleep 0.1; done
       xset q >/dev/null || { cat "$XDG_RUNTIME_DIR/xorg.log" >&2; exit 1; }
       xset s off s noblank -dpms
-
+      ${lib.concatMapStrings (user: "xhost +SI:localuser:${user} >/dev/null\n      ") cfg.xUsers}
       # The socket lives in the runtime directory: the unit has a private /tmp.
       dbus-daemon --session --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
         3>"$XDG_RUNTIME_DIR/bus-address" 4>"$XDG_RUNTIME_DIR/bus-pid"
@@ -715,6 +727,11 @@ in
       default = { };
       description = "Autostart entries: file name without .desktop, and its content.";
     };
+    xUsers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Local users that may connect to the X server (xhost +SI:localuser:NAME), for the agent that reads the idle time.";
+    };
     keepOnStop = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "xfconfd" "dconf-service" "xfce4-notifyd" ];
@@ -823,7 +840,10 @@ in
     # A streamed desktop never blanks, locks, suspends or hibernates; nothing here asks it to.
     powerManagement.enable = false;
     services.logind.settings.Login = {
-      HandlePowerKey = "ignore";
+      # The operator's graceful stop is an ACPI power-button press: it must run the orderly stop
+      # (systemd stops windbreak-desktop.service, then unmounts the home) and power the VM off.
+      # Nothing else in the session reads the key (no xfce4-power-manager).
+      HandlePowerKey = "poweroff";
       HandleSuspendKey = "ignore";
       HandleHibernateKey = "ignore";
       HandleLidSwitch = "ignore";

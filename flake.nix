@@ -13,6 +13,7 @@
         "aarch64-darwin"
       ];
       spike = self.nixosConfigurations.spike;
+      stall = import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
       kyberParts =
         (import nixpkgs {
           system = "x86_64-linux";
@@ -82,7 +83,8 @@
       packages.x86_64-linux.kyber = kyberParts.kyber;
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
-      packages.x86_64-linux.stall-a = (import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).stall-a;
+      packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.stall-b = stall.stall-b;
       packages.x86_64-linux.kymedia = kyberParts.kymedia;
       packages.x86_64-linux.kynput = kyberParts.kynput;
       packages.x86_64-linux.kyber-web = kyberParts.kyber-web;
