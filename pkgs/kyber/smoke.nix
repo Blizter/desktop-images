@@ -27,11 +27,11 @@ runCommand "kyber-smoke-${kyber.version}"
     # over IPC. Alone, each loads every library, reads its configuration and stops at the missing
     # controller. That is the proof they start (a loader error would say so instead).
     for prog in kyavserver kynputserver; do
-      out=$($k/bin/$prog 2>&1 || true)
-      echo "$out" | head -n 4
-      echo "$out" | grep -q "INFO $prog - Using configuration file\|INFO $prog - No configuration file" \
+      log=$($k/bin/$prog 2>&1 || true)
+      echo "$log" | head -n 4
+      echo "$log" | grep -q "INFO $prog - Using configuration file\|INFO $prog - No configuration file" \
         || { echo "FAIL: $prog did not start"; exit 1; }
-      echo "$out" | grep -q 'IpcAddressUnavailable' || { echo "FAIL: $prog stopped for another reason"; exit 1; }
+      echo "$log" | grep -q 'IpcAddressUnavailable' || { echo "FAIL: $prog stopped for another reason"; exit 1; }
     done
     echo "programs start: ok"
 
