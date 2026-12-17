@@ -451,40 +451,41 @@ let
       screenshot("before-logout")
       logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
       assert logout_command == "xfce4-session-logout --logout --fast", logout_command
+      # OBSERVED (README): Writer is not an XSMP client here (the session manager's client list does
+      # not grow, the window has no SM_CLIENT_ID), so Xfce sends it no save request. If a later
+      # LibreOffice registers, the next assertion fails: then the log-out may hold on a dialog.
+      assert clients_before is not None and clients_after == clients_before, (clients_before, clients_after)
       t_logout = time.monotonic()
       office.execute(f"as-desktop {logout_command}")
-      last = None
-      alive = True
-      shot = 0
-      while time.monotonic() - t_logout < 70 and alive:
-          elapsed = time.monotonic() - t_logout
+      # The log-out is not held by any dialog: the desktop is gone and the VM is shutting down within seconds
+      # (the VM's own shell stops answering at the start of the power-off).
+      stopped_at = None
+      while time.monotonic() - t_logout < 30:
           try:
-              windows = office.execute("as-desktop wmctrl -l", timeout=15)[1]
-              if windows != last:
-                  print(f"LOGOUT windows at {elapsed:.1f} s:\n{windows}")
-                  last = windows
-                  if shot < 3:
-                      shot += 1
-                      screenshot(f"logout-{shot}")
+              office.execute("as-desktop wmctrl -l", timeout=15)
           except Exception as error:
-              print(f"LOGOUT the VM stopped answering at {elapsed:.1f} s: {type(error).__name__}")
-              alive = False
-          time.sleep(1)
-      print(f"LOGOUT still answering after 70 s: {alive}")
+              stopped_at = time.monotonic() - t_logout
+              print(f"LOGOUT the VM stopped answering at {stopped_at:.1f} s: {type(error).__name__}")
+              break
+          time.sleep(0.5)
+      assert stopped_at is not None and stopped_at < 10, stopped_at
       office.wait_for_shutdown(timeout=timedelta(seconds=90))
       print(f"LOGOUT --logout: VM powered off {time.monotonic() - t_logout:.1f} s after the request")
-      assert time.monotonic() - t_logout < 160
+      assert time.monotonic() - t_logout < 90
 
-      # --- Second boot of the same VM and the same home: what the unsaved document left behind
+      # --- Second boot of the same VM and the same home: the unsaved text left nothing behind
       office.start()
       office.wait_for_unit("windbreak-desktop.service")
       office.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
-      print("RECOVERY backup directory:\n" + office.execute("ls -laR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
-      print("RECOVERY other files:\n" + office.execute("find /home/user/.config/libreoffice /home/user/.cache -newer /etc/os-release -type f 2>/dev/null | head -30")[1])
+      backup = office.execute("ls -A /home/user/.config/libreoffice/4/user/backup 2>&1")
+      print("RECOVERY backup directory:", backup)
+      assert backup[0] != 0 or backup[1].strip() == "", backup
       office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
-      office.wait_until_succeeds("as-desktop wmctrl -l | grep -qi 'LibreOffice\\|Recovery'", timeout=timedelta(seconds=180))
-      time.sleep(15)
-      print("RECOVERY windows after the next start:\n" + as_desktop("wmctrl -l"))
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
+      time.sleep(10)
+      windows = as_desktop("wmctrl -l")
+      print("RECOVERY windows after the next start:\n" + windows)
+      assert "Recovery" not in windows and "Unsaved" not in windows, windows
       screenshot("after-restart")
       office.shutdown()
 
