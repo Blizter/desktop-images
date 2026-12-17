@@ -22,8 +22,6 @@
         "ftp"
         "rsync"
         "git"
-        "lwp-request"
-        "lwp-download"
         "smbclient"
         "rpcclient"
         "openssl"

@@ -395,6 +395,11 @@ let
       office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'firefox'", timeout=timedelta(seconds=240))
       office.execute("as-desktop bash -c 'evince ${pdf} >/tmp/evince.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=240))
+      # xdg-open (xdg-utils, with its perl paths trimmed) opens the PDF in Evince, the default handler.
+      office.execute("as-desktop pkill -x evince")
+      office.wait_until_fails("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=30))
+      office.execute("as-desktop bash -c 'xdg-open ${pdf} >/tmp/xdg-open.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=60))
       office.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
       # Without a keyring (P2) Element shows a "No encryption support" dialog first. P2 flips this flag:
       # then the main window ("Element") must appear instead.
