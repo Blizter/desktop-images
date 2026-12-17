@@ -369,12 +369,16 @@ let
       print("IDLE top\n" + office.succeed("top -b -n 2 -d 5 | tail -25"))
       office.fail("journalctl -b --since '-30s' | grep -q 'Failed to set property .*items'")
       print("IDLE processes\n" + office.succeed("ps -eo rss,comm --sort=-rss | head -15"))
+      # Nextcloud's sign-in window (the client has no account) sits in the task list: close it first.
+      office.execute("as-desktop wmctrl -c Nextcloud")
+      time.sleep(3)
       screenshot("desktop-idle")
       def darkest(name, geometry):
           result = subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", geometry, "+repage", "-colorspace", "Gray", "-format", "%[fx:minima]", "info:"], capture_output=True, text=True)
           return float(result.stdout)
       # The clock stays at the right edge, and the space right after the launchers is empty.
-      print("CLOCK darkest at the right edge:", darkest("desktop-idle", "140x30+1780+1050"), "right after the launchers:", darkest("desktop-idle", "100x30+245+1050"))
+      assert darkest("desktop-idle", "140x30+1780+1050") < 0.5, "no clock text at the right edge"
+      assert darkest("desktop-idle", "100x30+245+1050") > 0.85, "something sits right after the launchers"
 
       # --- Applications start and show a window
       office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer.log 2>&1 &'")
@@ -427,6 +431,12 @@ let
       session_manager = office.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
       print("SESSION", session_manager)
       assert session_manager.startswith("SESSION_MANAGER=local/")
+      def session_clients():
+          status, output = office.execute("as-desktop busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager ListClients 2>&1")
+          print("SESSION ListClients:", status, output.strip()[:300])
+          return int(output.split()[1]) if status == 0 and output.split()[:1] == ["ao"] else None
+      print("SESSION manager interface:\n" + office.execute("as-desktop busctl --user introspect org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager 2>&1 | head -40")[1])
+      clients_before = session_clients()
       office.execute(f"as-desktop bash -c \"env '{session_manager}' libreoffice --writer >/tmp/writer-sm.log 2>&1 &\"")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=120))
       time.sleep(5)
@@ -435,6 +445,8 @@ let
       typed = as_desktop("xclip -selection clipboard -o").strip()
       assert typed == "Unsaved text", typed
       writer = as_desktop("bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1'").strip()
+      clients_after = session_clients()
+      print("SESSION clients before/after starting Writer with SESSION_MANAGER:", clients_before, clients_after)
       print("SESSION client properties of the Writer window:", as_desktop(f"xprop -id {writer} SM_CLIENT_ID WM_CLIENT_LEADER WM_COMMAND").strip())
       screenshot("before-logout")
       logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
