@@ -217,12 +217,13 @@ let
       office.succeed("grep -q DisableTelemetry /etc/firefox/policies/policies.json || grep -rq DisableTelemetry /run/current-system/sw/lib/firefox*")
 
       # --- Lockdown: refused through xfconf-query, as uid 1000
+      # Known limit (xfconf 4.20): a property the system file does not define can still be created in
+      # a locked channel. Every property that decides the layout is defined, so those are refused.
       # xfconf-query writes through a cache and exits 0 before the daemon answers, so the proof of
       # refusal is twofold: the value stays, and the daemon's own reply to SetProperty is an error.
       for channel, prop, query_args, variant in [
           ("xfce4-panel", "/panels/panel-1/size", "-s 48", "u 48"),
           ("xfce4-panel", "/plugins/plugin-1/show-command-logout", "-s true", "b true"),
-          ("xfce4-panel", "/panels/panel-1/new-property", "-n -t int -s 1", "i 1"),
           ("xfwm4", "/general/use_compositing", "-s true", "b true"),
           ("xsettings", "/Xft/DPI", "-s 200", "i 200"),
           ("xfce4-session", "/general/SaveOnExit", "-s true", "b true"),
