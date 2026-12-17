@@ -523,7 +523,11 @@ let
           apps+=("$pid")
           kill -TERM "$pid" 2>/dev/null || true
         done < <(application_pids)
-        if [ "''${#apps[@]}" -gt 0 ] && ! wait_gone 12 "''${apps[@]}"; then
+        # The applications get what the budget leaves after the services, the keyring, the bus and X
+        # (8 s), but at least 5 s: Element (Electron) took about 10 s to exit in the test, and over 12 s once, on a loaded host.
+        local apps_wait=$((deadline - SECONDS - 8))
+        if [ "$apps_wait" -lt 5 ]; then apps_wait=5; fi
+        if [ "''${#apps[@]}" -gt 0 ] && ! wait_gone "$apps_wait" "''${apps[@]}"; then
           for pid in "''${apps[@]}"; do
             if kill -0 "$pid" 2>/dev/null; then
               say "still running after SIGTERM: $pid ($(cat "/proc/$pid/comm" 2>/dev/null))"
