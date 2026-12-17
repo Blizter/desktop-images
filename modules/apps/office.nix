@@ -104,7 +104,8 @@ in
       X-GNOME-Autostart-enabled=true
     '';
 
-    # No "Welcome to LibreOffice!" dialog, no tip of the day, on a home that has none yet.
+    # No tip of the day and no OpenCL, on a home that has no profile yet. The "Welcome to LibreOffice!"
+    # dialog of a new profile is NOT suppressed by these keys (observed): README, known limits.
     windbreak.desktop.homeDefaults.".config/libreoffice/4/user/registrymodifications.xcu" = pkgs.writeText "registrymodifications.xcu" ''
       <?xml version="1.0" encoding="UTF-8"?>
       <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">

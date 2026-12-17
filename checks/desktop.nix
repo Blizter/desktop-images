@@ -375,6 +375,9 @@ let
       screenshot("desktop-apps")
 
       # --- A user logs out from the Start menu with an unsaved document open: what happens
+      # A new profile greets with a modal "Welcome to LibreOffice!" dialog: close it, then type.
+      office.execute("as-desktop wmctrl -c 'Welcome to LibreOffice'")
+      time.sleep(2)
       office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"unsaved text\"'")
       time.sleep(1)
       screenshot("before-logout")
