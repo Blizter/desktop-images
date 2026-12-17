@@ -215,7 +215,23 @@ let
       streaming.execute("pkill -u 1000 -x dbus-monitor")
 
       # ---------------------------------------------------------------- idle cost with Kyber, no client
-      time.sleep(45)
+      # CPU of the streaming parts with no client, over 60 s: clock ticks from /proc, before and after.
+      def cpu_ticks(machine):
+          # Summed over every process of that name: while a client streams, kyavserver starts a second
+          # process for the encoder, and that one does the work.
+          table = {}
+          for name in ["kycontroller", "kyavserver", "kynputserver", "pulseaudio", "Xorg"]:
+              status, pids = machine.execute(f"ps -eo pid=,comm=,args= | awk -v n={name} '$2 == n || $3 == n || $3 ~ (\"/\" n \"$\") {{ print $1 }}'")
+              if pids.split():
+                  table[name] = sum(int(machine.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid}/stat").strip()) for pid in pids.split())
+          return table
+
+      time.sleep(15)
+      idle_before, idle_start = cpu_ticks(streaming), time.monotonic()
+      time.sleep(60)
+      idle_after, idle_seconds = cpu_ticks(streaming), time.monotonic() - idle_start
+      for name, after in idle_after.items():
+          print(f"IDLE CPU {name}: {(after - idle_before.get(name, after)) / 100 / idle_seconds * 100:.1f} % of one CPU over {idle_seconds:.0f} s, no client")
       print("IDLE free -m\n" + streaming.succeed("free -m"))
       print("IDLE vmstat\n" + streaming.succeed("vmstat 5 3"))
       print("IDLE top\n" + streaming.succeed("top -b -n 2 -d 10 -w 200 | tail -22"))
@@ -239,14 +255,6 @@ let
       time.sleep(4)
       # CPU of the streaming parts over the window in which a window is dragged over the screen
       # (the encoder has something to do): clock ticks from /proc, before and after.
-      def cpu_ticks(machine):
-          table = {}
-          for name in ["kycontroller", "kyavserver", "kynputserver", "pulseaudio", "Xorg"]:
-              pid = pid_of(machine, name)
-              if pid:
-                  table[name] = int(machine.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid}/stat").strip())
-          return table
-
       ticks_before, t_before = cpu_ticks(streaming), time.monotonic()
       for step in range(24):
           streaming.execute(f"as-desktop wmctrl -r Nextcloud -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},900,600")

@@ -65,11 +65,13 @@ let
 
       # What the encoder and the capture cost with one real client: first a still desktop, then a window dragged around.
       def cpu_ticks():
+          # Summed over every process of that name: while a client streams, kyavserver starts a second
+          # process for the encoder, and that one does the work.
           table = {}
           for name in ["kycontroller", "kyavserver", "kynputserver", "pulseaudio", "Xorg"]:
-              status, pid = desktop.execute(f"ps -eo pid=,comm=,args= | awk -v n={name} '$2 == n || $3 == n || $3 ~ (\"/\" n \"$\") {{ print $1; exit }}'")
-              if pid.strip():
-                  table[name] = int(desktop.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid.strip()}/stat").strip())
+              status, pids = desktop.execute(f"ps -eo pid=,comm=,args= | awk -v n={name} '$2 == n || $3 == n || $3 ~ (\"/\" n \"$\") {{ print $1 }}'")
+              if pids.split():
+                  table[name] = sum(int(desktop.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid}/stat").strip()) for pid in pids.split())
           return table
 
       def cpu_report(label, seconds, activity):
@@ -90,6 +92,9 @@ let
               time.sleep(0.2)
 
       cpu_report("a window dragged over the screen", 10, drag)
+      # Put the window back and let the screen settle before the picture is compared.
+      desktop.execute("as-desktop wmctrl -r Nextcloud -e 0,640,300,728,450")
+      time.sleep(3)
       print("BROWSER desktop free -m\n" + desktop.succeed("free -m"))
       print("DESKTOP processes\n" + desktop.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-pcpu | head -8 | cut -c1-150"))
       client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=120))
@@ -112,10 +117,14 @@ let
       desktop.copy_from_machine("/run/windbreak-desktop/real.xwd", "")
       subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/real.xwd", f"{out}/desktop.png"], check=True)
       os.remove(f"{out}/real.xwd")
-      # What the browser shows against what X shows: the page's picture without its black bars, scaled to the screen.
-      compare = subprocess.run(
-          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-fuzz", "3%", "-trim", "+repage", "-resize", "1920x1080!", f"{out}/web-scaled.png"],
-          capture_output=True, text=True)
+      # What the browser shows against what X shows: the video part of the page (the page letterboxes the
+      # 16:9 picture in the middle of its window), scaled to the screen's size.
+      width, height = [int(value) for value in subprocess.run(
+          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-format", "%w %h", "info:"], capture_output=True, text=True).stdout.split()]
+      video_width = round(height * 1920 / 1080)
+      subprocess.run(
+          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-crop", f"{video_width}x{height}+{(width - video_width) // 2}+0", "+repage",
+           "-resize", "1920x1080!", f"{out}/web-scaled.png"], check=True)
       measure = subprocess.run(
           ["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "RMSE", f"{out}/web-scaled.png", f"{out}/desktop.png", "null:"],
           capture_output=True, text=True)
