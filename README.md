@@ -545,10 +545,17 @@ text is recovered, not saved: the user must save it.
 | Check | What it runs | Result at its commit |
 |---|---|---|
 | `session-office` | two VMs: Kyber config and https with the operator's certificate; sign-in matrix; listeners; PulseAudio; keyring; session-end hook; a headless client (`checks/kyber_probe.py`) over WebSocket for 12 s; the QUIC listener; menu log-out and `systemctl stop` with unsaved Writer text; recovery after reboot; the orderly-stop marker | see the pull request |
-| `session-failclosed` | no TLS pair, identity provider unreachable at start, a data-plane port outside the range: nothing listens on 8443, the unit starts once, the VM powers off (not for the port: see the README text) | see the pull request |
+| `session-failclosed` | no TLS pair, identity provider unreachable at start, a data-plane port outside the range: nothing listens on 8443, the unit starts exactly once, and the VM powers off by itself (the port case: the desktop never starts and the VM stays up, see "The stream's own UDP port") | see the pull request |
 | `session-dataplane` | operator-style `KYBER_DATAPLANE_PORT=20000`: Kyber listens on UDP 20000, the firewall accepts that and nothing else new, a browser streams through it | see the pull request |
 | `session-xcu` | a home whose `registrymodifications.xcu` is empty, or not XML: the session starts, the file is moved aside with a warning, the AutoRecovery defaults are in the new one | see the pull request |
 | `desktop-office` | the P3 checks, Element without the keyring dialog, stop sequence timing | see the pull request |
+
+`session-failclosed` observes (a recorder service in the test VM writes the journal, and whether 8443 listened, every
+0.2 s): without the TLS pair, `windbreak-kyber` says "cannot read /run/kyber-tls/tls.crt", Kyber does not start,
+the unit ends and the VM is off 9 to 11 s after the watch began (the session itself is down 4 s after the unit started). With the identity provider unreachable when the session
+starts, Kyber does not start either ("Failed to fetch OpenID configuration") and the session is down about 5 s after the unit started: **a
+provider that is down at that moment fails the session start** (nothing retries the fetch). No restart loop in
+either (one invocation of the unit), and 8443 never listened.
 
 `kyber_probe.py` is a headless client for Kyber's WebSocket transport (login, control plane, `start_session`,
 `/websocket/video` and `/audio`). What it showed in 12 s, with a window being dragged over the screen: 628
