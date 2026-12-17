@@ -197,8 +197,10 @@ let
       collections = as_desktop(streaming, "busctl --user tree org.freedesktop.secrets 2>&1")
       print("KEYRING tree\n" + collections)
       check("the login keyring exists", "/org/freedesktop/secrets/collection/login" in collections)
-      locked = as_desktop(streaming, "busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>&1").strip()
-      check("the login keyring is unlocked", locked == "b false", locked)
+      # Unlocked means: a secret is stored and read with no prompt (above). (Reading the collection's Locked
+      # property from a bus connection that has not opened a session crashed gnome-keyring-daemon once: so
+      # not asked.)
+      check("the keyring answers with no unlock prompt (a prompt would need a window)", streaming.execute("as-desktop secret-tool lookup kind roundtrip")[1] == "s3cret")
       check("no password prompt window", streaming.execute("as-desktop wmctrl -l | grep -Ei 'unlock|password|keyring'")[0] != 0)
       check("the keyring file is in the home", streaming.execute("test -s /home/user/.local/share/keyrings/login.keyring")[0] == 0)
       print("KEYRING process:", streaming.succeed("pgrep -a -u 1000 gnome-keyring | cut -c1-200"))

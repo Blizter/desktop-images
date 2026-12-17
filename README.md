@@ -445,7 +445,7 @@ operator only stops seeing who is connected). Then the unit exits and the contra
   waits for `org.freedesktop.secrets` on the bus. Without the key file nothing starts, and the keyring asks
   for a password as it always has. The package's own autostart entries (which would run a capability
   wrapper this image does not have) are hidden. Observed: `secret-tool store` and `lookup` round-trip with
-  no prompt window, the `login` collection is unlocked, and Element starts to its main window with no
+  no prompt window, the `login` keyring file is in the home, and Element starts to its main window with no
   "No encryption support" dialog. Memory locking is not available (no `cap_ipc_lock` under
   `NoNewPrivileges`).
 - **Session-end warnings:** `windbreak.desktop.hooks.sessionEnd` is the container's script: 10 and 1 minute
@@ -585,6 +585,11 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - Input: a client's keyboard and pointer reach X through XTEST; the probe starts the input service but sends
   no input. The web client's input in the browser test is not exercised either.
 - Kyber stops with the session if its identity provider cannot be reached at start.
+- gnome-keyring 50: reading a collection's `Locked` property over a fresh D-Bus connection that had opened
+  no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
+  seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
+  session does not restart the keyring: a crashed daemon is D-Bus-activated again by the next client, locked,
+  and asks for a password.
 - **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
   status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
   default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
