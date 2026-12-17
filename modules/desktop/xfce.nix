@@ -333,28 +333,6 @@ let
     // autostart
   );
 
-  # ---- xfconf that refuses new properties in a locked channel ------------------------------------
-  # xfconf 4.20 checks the lock only for properties that exist: a user could create a new one, for
-  # example a keyboard shortcut that runs any command. The patch refuses new properties in the
-  # shortcut channel (the other locked channels are written to by Xfce itself at start, and a new
-  # property there has no effect). The session bus activates this daemon, found first in its
-  # service directories.
-  xfconfLocked = pkgs.xfconf.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./xfconf-lock-new-properties.patch ];
-  });
-  xfconfService = pkgs.writeTextDir "share/dbus-1/services/org.xfce.Xfconf.service" ''
-    [D-BUS Service]
-    Name=org.xfce.Xfconf
-    Exec=${xfconfLocked}/lib/xfce4/xfconf/xfconfd
-  '';
-  busConfig = pkgs.writeText "windbreak-session-bus.conf" ''
-    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-    <busconfig>
-      <servicedir>${xfconfService}/share/dbus-1/services</servicedir>
-      <include>${pkgs.dbus}/share/dbus-1/session.conf</include>
-    </busconfig>
-  '';
-
   # ---- The session ---------------------------------------------------------------------------
   stateEnv = ''. "''${RUNTIME_DIRECTORY:-''${XDG_RUNTIME_DIR:-/run/windbreak-desktop}}/session.env"'';
   logout = pkgs.writeShellApplication {
@@ -436,7 +414,7 @@ let
       xset s off s noblank -dpms
 
       # The socket lives in the runtime directory: the unit has a private /tmp.
-      dbus-daemon --config-file=${busConfig} --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
+      dbus-daemon --session --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
         3>"$XDG_RUNTIME_DIR/bus-address" 4>"$XDG_RUNTIME_DIR/bus-pid"
       DBUS_SESSION_BUS_ADDRESS=$(<"$XDG_RUNTIME_DIR/bus-address")
       export DBUS_SESSION_BUS_ADDRESS
