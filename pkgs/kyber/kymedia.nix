@@ -162,8 +162,9 @@ stdenv.mkDerivation {
       cp ${wrapFile w} subprojects/packagecache/${w.filename}
     '') sources.wrapFiles}
     ${lib.concatMapStrings (w: ''
-      cp -r --no-preserve=mode ${fetchRepo w} subprojects/${w.directory}
-      cp -r --no-preserve=mode subprojects/packagefiles/${w.patchDirectory}/. subprojects/${w.directory}/
+      cp -r --preserve=mode ${fetchRepo w} subprojects/${w.directory}
+      chmod -R u+w subprojects/${w.directory}
+      cp -r --preserve=mode subprojects/packagefiles/${w.patchDirectory}/. subprojects/${w.directory}/
     '') sources.wrapGit}
 
     # libavconv is a submodule that meson's own wrap does not patch (build-linux.sh does this).

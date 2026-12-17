@@ -47,10 +47,12 @@ lib.makeScope newScope (
         subs = lib.filter (e: e.path != ".") sources.git; # parents come before their children
       in
       runCommand "kyber-src-${version}" { } ''
-        cp -r --no-preserve=mode ${fetchRepo root} $out
+        cp -r --preserve=mode ${fetchRepo root} $out
+        chmod -R u+w $out
         ${lib.concatMapStrings (e: ''
           rm -rf $out/${e.path}
-          cp -r --no-preserve=mode ${fetchRepo e} $out/${e.path}
+          cp -r --preserve=mode ${fetchRepo e} $out/${e.path}
+          chmod -R u+w $out/${e.path}
         '') subs}
       '';
 
