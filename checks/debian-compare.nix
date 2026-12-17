@@ -77,7 +77,7 @@ urllib.request.urlopen('https://127.0.0.1:8443/webclient/', context=c, timeout=3
         first=$(grep -a '^{"at"' $work/probe.err | grep -a -m1 '"w": 1920, "h": 1080' | sed 's/^{"at": \([0-9]*\).*/\1/')
         echo "RESULT {\"iteration\": $i, \"browser_first_picture_s\": ''${first:-null}}"
         kill $chrome 2>/dev/null || true
-        python3 ${./kyber_cycles.py} ${idp}/token 3 20000000 2>&1 | grep -a '^{' | sed "s/^/ITERATION $i WS /" || true
+        python3 ${./kyber_cycles.py} ${idp}/token $cycles 20000000 2>&1 | grep -a '^{' | sed "s/^/ITERATION $i WS /" || true
       fi
       kill $vm 2>/dev/null || true
       wait $vm 2>/dev/null || true
