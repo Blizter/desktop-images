@@ -15,6 +15,7 @@
   kyber-web,
   chartjs,
   fetchurl,
+  sdl2,
 }:
 runCommand "kyber-source-${version}.tar.zst"
   {
@@ -45,9 +46,10 @@ runCommand "kyber-source-${version}.tar.zst"
     )}
     cp ${kyber-web.pnpmDeps}/pnpm-store.tar.zst $root/pnpm-store.tar.zst
     cp ${chartjs} $root/chart.umd.min.js
+    cp ${sdl2.src} $root/${sdl2.src.name}
     cp -r --no-preserve=mode ${./patches} $root/patches
     mkdir $root/nix
-    cp ${./sources.json} ${./default.nix} ${./kymedia.nix} ${./kynput.nix} ${./web.nix} \
+    cp ${./sources.json} ${./default.nix} ${./kymedia.nix} ${./kynput.nix} ${./sdl2.nix} ${./web.nix} \
       ${./kyber.nix} ${./source.nix} ${./smoke.nix} ${./update.sh} ${./update.py} $root/nix/
     cat > $root/README <<EOT
     Kyber ${version} (AGPL-3.0-or-later) as built by Blizter/desktop-images: the sources, the

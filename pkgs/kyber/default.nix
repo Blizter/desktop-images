@@ -79,6 +79,7 @@ lib.makeScope newScope (
     };
 
     kymedia = self.callPackage ./kymedia.nix { };
+    sdl2 = self.callPackage ./sdl2.nix { };
     kynput = self.callPackage ./kynput.nix { };
     kyber-web = self.callPackage ./web.nix { };
     kyber = self.callPackage ./kyber.nix { };

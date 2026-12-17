@@ -206,6 +206,8 @@ stdenv.mkDerivation {
     if [ -d $out/lib64 ]; then cp -an $out/lib64/. $out/lib/ && rm -rf $out/lib64; fi
     rm -rf $out/include $out/share/doc $out/share/man $out/lib/pkgconfig
     find $out/lib -name '*.a' -delete
+    # Vulkan's registry scripts (python): not for running, and they would pull python in
+    rm -rf $out/share/vulkan
 
     runHook postBuild
   '';

@@ -154,6 +154,17 @@ chartjs = old.get(
     },
 )
 
+# SDL2: kynput's contrib/build-linux.sh builds its own; the same version and hash go in the Nix build.
+contrib = (kysdk / "kynput/contrib/build-linux.sh").read_text()
+sdl_version = re.search(r'local version="([^"]+)"', contrib).group(1)
+sdl_hash = re.search(r'local sha256="([0-9a-f]{64})"', contrib).group(1)
+assert "libsdl-org/SDL/archive/refs/tags/release-$version.tar.gz" in contrib
+sdl2 = {
+    "version": sdl_version,
+    "url": f"https://github.com/libsdl-org/SDL/archive/refs/tags/release-{sdl_version}.tar.gz",
+    "sha256": sdl_hash,
+}
+
 doc = {
     "version": os.environ["KYBER_VERSION_PIN"],
     "roots": {"kysdk": os.environ["KYSDK_COMMIT_PIN"], "kyber_web": os.environ["WEB_COMMIT_PIN"]},
@@ -162,6 +173,7 @@ doc = {
     "wrapFiles": wrap_files,
     "wrapGit": wrap_git,
     "chartjs": chartjs,
+    "sdl2": sdl2,
     "locks": locks,
     "vendorHashes": vendor,
 }

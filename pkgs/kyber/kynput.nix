@@ -1,5 +1,5 @@
 # kynput: libkynput (cargo-c, installed so kynput-sys finds it with pkg-config) and kynputserver.
-# build-linux.sh's steps with SDL2 from nixpkgs (it builds its own copy) and without the examples.
+# build-linux.sh's steps (SDL2 as its contrib script builds it: ./sdl2.nix), without the examples.
 # work/patches/kynput-xtest-input.patch: keys and buttons through XTEST when there is no uinput.
 {
   lib,
@@ -14,7 +14,7 @@
   rustc,
   cargo-c,
   gnupatch,
-  SDL2,
+  sdl2,
   udev,
   libevdev,
   libinput,
@@ -39,7 +39,7 @@ stdenv.mkDerivation {
     rustPlatform.bindgenHook
   ];
   buildInputs = [
-    SDL2
+    sdl2
     udev
     libevdev
     libinput
