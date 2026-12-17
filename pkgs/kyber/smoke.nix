@@ -40,7 +40,7 @@ runCommand "kyber-smoke-${kyber.version}"
       audio_worklet.js spinlock.js; do
       test -s $w/$f || { echo "FAIL: web client lacks $f"; exit 1; }
     done
-    head -c 4 $w/kyclient_wasm_bg.wasm | od -An -c | grep -q 'w   a   s   m' \
+    [ "$(head -c 4 $w/kyclient_wasm_bg.wasm | od -An -tx1 | tr -d ' ')" = 0061736d ] \
       || { echo "FAIL: kyclient_wasm_bg.wasm is not a wasm module"; exit 1; }
     ! grep -q 'cdn\.jsdelivr' $w/index.html || { echo "FAIL: index.html still names the CDN"; exit 1; }
     grep -q 'src="./chart.umd.min.js"' $w/index.html
