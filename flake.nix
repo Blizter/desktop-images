@@ -13,6 +13,11 @@
         "aarch64-darwin"
       ];
       spike = self.nixosConfigurations.spike;
+      kyberParts =
+        (import nixpkgs {
+          system = "x86_64-linux";
+          overlays = [ self.overlays.kyber ];
+        }).kyberScope;
       seedPython = pkgs: pkgs.python3.withPackages (python: [ python.pyyaml ]);
       evalPath = derivation: builtins.unsafeDiscardStringContext (
         builtins.seq derivation.drvPath "${derivation}"
@@ -51,25 +56,13 @@
         };
       };
 
-      packages.x86_64-linux =
-        let
-          pkgs = import nixpkgs {
-            system = "x86_64-linux";
-            overlays = [ self.overlays.kyber ];
-          };
-          kyberParts = pkgs.kyberScope;
-        in
-        {
-          spike-vm = spike.config.system.build.incusVmImage;
-          inherit (kyberParts)
-            kymedia
-            kynput
-            kyber-web
-            kyber
-            kyber-source
-            fixedOutputs
-            ;
-        };
+      packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
+      packages.x86_64-linux.kyber = kyberParts.kyber;
+      packages.x86_64-linux.kymedia = kyberParts.kymedia;
+      packages.x86_64-linux.kynput = kyberParts.kynput;
+      packages.x86_64-linux.kyber-web = kyberParts.kyber-web;
+      packages.x86_64-linux.kyber-source = kyberParts.kyber-source;
+      packages.x86_64-linux.fixedOutputs = kyberParts.fixedOutputs;
 
       checks = lib.genAttrs systems (
         system:
