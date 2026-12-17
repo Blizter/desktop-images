@@ -46,8 +46,9 @@ runCommand "kyber-smoke-${kyber.version}"
     echo "programs start: ok"
 
     # the encoders the session uses are in FFmpeg
+    strings ${kymedia}/lib/libavcodec.so > avcodec.strings
     for enc in libx264 libopus; do
-      strings ${kymedia}/lib/libavcodec.so | grep -qx $enc \
+      grep -qx $enc avcodec.strings \
         || { echo "FAIL: libavcodec lacks $enc"; exit 1; }
     done
     echo "libavcodec has libx264 and libopus: ok"
