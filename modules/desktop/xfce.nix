@@ -339,6 +339,7 @@ let
     text = ''
       # Ask Xfce to end the session now: no dialog, no session saving. Run as uid 1000.
       set -a
+      # shellcheck source=/dev/null
       ${stateEnv}
       set +a
       exec xfce4-session-logout --logout --fast
