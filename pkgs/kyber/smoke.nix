@@ -47,11 +47,11 @@ runCommand "kyber-smoke-${kyber.version}"
     echo "web client bundle: ok"
 
     missing=0
-    for out in ${kyber} ${kymedia} ${kynput}; do
+    for dir in ${kyber} ${kymedia} ${kynput}; do
       while IFS= read -r f; do
         report=$(ldd "$f" 2>/dev/null | grep 'not found' || true)
         if [ -n "$report" ]; then echo "$f:"; echo "$report"; missing=1; fi
-      done < <(find $out -type f \( -perm -u+x -o -name '*.so*' \) ! -type l)
+      done < <(find $dir -type f \( -perm -u+x -o -name '*.so*' \) ! -type l)
     done
     [ $missing = 0 ] || { echo "FAIL: missing libraries"; exit 1; }
     echo "ldd: no missing libraries"
