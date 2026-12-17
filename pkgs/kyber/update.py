@@ -32,13 +32,22 @@ def old_hash(url, rev):
 
 
 def prefetch(url, rev):
+    """The hash fetchgit (nixpkgs as pinned by flake.lock) gives: nix-prefetch-git does not agree
+    on repositories that have submodules."""
     cached = None if os.environ.get("KYBER_REFETCH") else old_hash(url, rev)
     if cached:
         return cached
-    out = json.loads(run("nix-prefetch-git", "--url", url, "--rev", rev, "--quiet"))
-    if "hash" in out:
-        return out["hash"]
-    return run("nix", "hash", "to-sri", "--type", "sha256", out["sha256"]).strip()
+    expr = (
+        f'let f = builtins.getFlake "{os.environ["KYBER_REPO_ROOT"]}"; pkgs = import f.inputs.nixpkgs {{ }}; '
+        f'in pkgs.fetchgit {{ name = "kyber-prefetch-src"; url = "{url}"; rev = "{rev}"; hash = ""; }}'
+    )
+    res = subprocess.run(
+        ["nix", "build", "--no-link", "--impure", "--expr", expr], capture_output=True, text=True
+    )
+    m = re.search(r"got:\s+(sha256-\S+)", res.stderr)
+    if not m:
+        sys.exit(f"prefetch {url} {rev} failed:\n{res.stderr}")
+    return m.group(1)
 
 
 def resolve(base, rel):

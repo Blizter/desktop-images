@@ -52,7 +52,7 @@ times and sizes are in the top-level README, section "Kyber package".
 
 1. Find the new commits: `git ls-remote https://gitlab.com/kyber/core/kysdk.git 'refs/tags/<v>^{}'`
    and the same for `apps/kyber-web`.
-2. On **Linux** (a case-sensitive file system: macOS checkouts hash differently):
+2. From the repository (it runs the same on macOS and Linux):
 
    ```sh
    KYBER_VERSION=<v> KYSDK_COMMIT=<sha> KYBER_WEB_COMMIT=<sha> pkgs/kyber/update.sh

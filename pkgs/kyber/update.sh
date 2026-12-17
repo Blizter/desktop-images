@@ -7,17 +7,15 @@
 #
 # It checks that the version's tags name the two commits (as work/Dockerfile does), walks the
 # submodules at those commits (vlc and libvlcjni left out: client only), reads the meson wraps of
-# kymedia, and prefetches every git repository. The cargo vendor and pnpm hashes cannot be
+# kymedia, and prefetches every git repository with nixpkgs' own fetchgit (nix-prefetch-git
+# gives other hashes for repositories with submodules). The cargo vendor and pnpm hashes cannot be
 # computed here (they need a Linux build): it empties them, and `nix build` prints the new ones
 # (README, "Updating Kyber").
 set -euo pipefail
 
-# The fetchgit hashes are those of a Linux checkout: a macOS one gave three different ones.
-[ "$(uname -s)" = Linux ] || { echo "update.sh: run it on Linux (the builder), not $(uname -s)" >&2; exit 1; }
-
 if [ -z "${KYBER_UPDATE_IN_SHELL:-}" ]; then
 	export KYBER_UPDATE_IN_SHELL=1
-	exec nix shell nixpkgs#git nixpkgs#jq nixpkgs#nix-prefetch-git nixpkgs#python3 nixpkgs#curl \
+	exec nix shell nixpkgs#git nixpkgs#jq nixpkgs#python3 \
 		-c "$0" "$@"
 fi
 
@@ -44,7 +42,7 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export KYBER_WORK=$work KYBER_VERSION_PIN=$version KYSDK_COMMIT_PIN=$kysdk_commit WEB_COMMIT_PIN=$web_commit
-export KYBER_OLD_JSON=$json
+export KYBER_OLD_JSON=$json KYBER_REPO_ROOT=$(cd "$here/../.." && pwd)
 
 # Clone the roots and walk the submodules; vlc and libvlcjni are client-only.
 git init -q "$work/kysdk"

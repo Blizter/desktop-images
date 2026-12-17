@@ -205,8 +205,9 @@ SDL2 2.32.8 (the archive and hash of kynput's `contrib/build-linux.sh`) is in `s
 - **The cargo and pnpm hashes depend on nixpkgs' fetchers**, not only on the lock files: a nixpkgs
   bump that changes `fetchCargoVendor`'s layout, or `pnpm_10`'s store format (`fetcherVersion`),
   changes them. `nix build .#fixedOutputs` says which.
-- **`update.sh` needs Linux.** The first run on macOS gave different `fetchgit` hashes for
-  kymedia, kynput and kyber-web (cause not investigated; a case-insensitive checkout is likely).
+- **Git hashes are fetchgit's.** `nix-prefetch-git` gives other hashes for repositories with
+  submodules (kysdk, kymedia, kynput, kyber-web, rust-sdl2), so `update.sh` runs `fetchgit` from the
+  pinned nixpkgs to get them.
 - **Not verified**: a reproducible rebuild (`nix build --rebuild` was not run); the web client in
   a browser, with Binaryen 133's `wasm-opt` instead of 116 (the module has the wasm magic number and
   all files are there; nothing loaded it); `kycontroller` serving the page, which needs `kyavserver`
