@@ -5,7 +5,7 @@ report what it shows.
 Usage: browser_probe.py URL SECONDS SCREENSHOT.png
 
 Chromium must already run with --remote-debugging-port=9222. Prints one JSON object on the last
-line: the page's text at intervals and, from the page's canvases, how much of each is not black.
+line: the page's text and canvas sizes at intervals, and the console and network events.
 Standard library only.
 """
 
@@ -98,19 +98,8 @@ class Cdp:
 
 SCRIPT = """
 (() => {
-  const canvases = [...document.querySelectorAll('canvas')].map(c => {
-    let lit = null;
-    try {
-      const ctx = c.getContext('2d');
-      if (ctx && c.width > 0 && c.height > 0) {
-        const data = ctx.getImageData(0, 0, c.width, c.height).data;
-        let n = 0;
-        for (let i = 0; i < data.length; i += 4 * 97) if (data[i] + data[i + 1] + data[i + 2] > 30) n++;
-        lit = n / (data.length / (4 * 97));
-      }
-    } catch (e) { lit = 'unreadable: ' + e.message; }
-    return {w: c.width, h: c.height, lit};
-  });
+  // Read-only: touching a canvas's context would stop the client from taking it over (offscreen).
+  const canvases = [...document.querySelectorAll('canvas')].map(c => ({w: c.width, h: c.height}));
   return JSON.stringify({text: document.body.innerText.slice(0, 400), canvases,
     webtransport: typeof WebTransport, videodecoder: typeof VideoDecoder});
 })()

@@ -58,30 +58,70 @@ let
       # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
       # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
       address = "${nodes.desktop.networking.primaryIPAddress}"
-      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 45 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
-      time.sleep(25)
-      print("AGENT while the browser is connected:", desktop.succeed("fetch http://127.0.0.1:8444/state").strip())
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 50 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
+      desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
+      print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
+      time.sleep(8)
+
+      # What the encoder and the capture cost with one real client: first a still desktop, then a window dragged around.
+      def cpu_ticks():
+          table = {}
+          for name in ["kycontroller", "kyavserver", "kynputserver", "pulseaudio", "Xorg"]:
+              status, pid = desktop.execute(f"ps -eo pid=,comm=,args= | awk -v n={name} '$2 == n || $3 == n || $3 ~ (\"/\" n \"$\") {{ print $1; exit }}'")
+              if pid.strip():
+                  table[name] = int(desktop.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid.strip()}/stat").strip())
+          return table
+
+      def cpu_report(label, seconds, activity):
+          before, started = cpu_ticks(), time.monotonic()
+          activity(seconds)
+          after, elapsed = cpu_ticks(), time.monotonic() - started
+          for name, ticks in after.items():
+              if name in before:
+                  print(f"BROWSER CPU {label}, {name}: {(ticks - before[name]) / 100 / elapsed * 100:.0f} % of one CPU over {elapsed:.0f} s")
+
+      cpu_report("still desktop", 10, lambda seconds: time.sleep(seconds))
+
+      def drag(seconds):
+          step, end = 0, time.monotonic() + seconds
+          while time.monotonic() < end:
+              desktop.execute(f"as-desktop wmctrl -r Nextcloud -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},900,600")
+              step += 1
+              time.sleep(0.2)
+
+      cpu_report("a window dragged over the screen", 10, drag)
+      print("BROWSER desktop free -m\n" + desktop.succeed("free -m"))
       print("DESKTOP processes\n" + desktop.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-pcpu | head -8 | cut -c1-150"))
       client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=120))
       print("PROBE stderr\n" + client.succeed("cat /tmp/probe.err"))
-      print("CHROMIUM log\n" + client.succeed("tail -30 /tmp/chromium.log"))
-      print("DESKTOP kycontroller log\n" + desktop.succeed("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -E 'kycontroller|kymux|kycom|Session|stream' | tail -40 | cut -c1-240"))
       client.copy_from_machine("/tmp/web.png", "")
       os.makedirs("/build/screens", exist_ok=True)
       subprocess.run(["cp", f"{out}/web.png", "/build/screens/"], check=False)
       probe = json.loads(client.succeed("cat /tmp/probe.json"))
-      print("BROWSER samples:", json.dumps(probe["samples"], indent=1)[:3000])
-      screenshot = f"{out}/web.png"
+      events = "\n".join(probe["events"])
+      last = probe["samples"][-1]["page"]
+      print("BROWSER last sample:", json.dumps(last))
+      check("the browser has WebTransport and WebCodecs", last["webtransport"] == "function" and last["videodecoder"] == "function")
+      check("the page reaches the connection status Streaming", "Connection status:\nStreaming" in last["text"], last["text"][:300])
+      check("the video canvas has the desktop's size", {"w": 1920, "h": 1080} in last["canvases"], str(last["canvases"]))
+      check("the client uses the WebTransport (QUIC) data plane", "Connect using Webtransport backend" in events and "Session started" in events)
+      check("the client's request for the clipboard is refused by the server", "Requested clipboard forwarding but server did not enable it" in events)
+      check("no streaming error reached the console", "Streaming start failed" not in events and "ControlError" not in events, events[-600:])
+
       desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
       desktop.copy_from_machine("/run/windbreak-desktop/real.xwd", "")
       subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/real.xwd", f"{out}/desktop.png"], check=True)
       os.remove(f"{out}/real.xwd")
-      fraction = subprocess.run(
-          ["${pkgs.imagemagick}/bin/magick", screenshot, "-fuzz", "8%", "-fill", "white", "-opaque", "#003366",
-           "-fill", "black", "+opaque", "white", "-format", "%[fx:mean]", "info:"],
-          capture_output=True, text=True).stdout
-      print("SCREENSHOT share of the desktop's backdrop colour in the browser's page:", fraction)
-      check("the page shows the desktop's backdrop (more than a fifth of it)", float(fraction or 0) > 0.2, fraction)
+      # What the browser shows against what X shows: the page's picture without its black bars, scaled to the screen.
+      compare = subprocess.run(
+          ["${pkgs.imagemagick}/bin/magick", f"{out}/web.png", "-fuzz", "3%", "-trim", "+repage", "-resize", "1920x1080!", f"{out}/web-scaled.png"],
+          capture_output=True, text=True)
+      measure = subprocess.run(
+          ["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "RMSE", f"{out}/web-scaled.png", f"{out}/desktop.png", "null:"],
+          capture_output=True, text=True)
+      print("SCREENSHOT RMSE of the browser's picture against the X screen:", measure.stderr.strip())
+      rmse = float(measure.stderr.split("(")[1].split(")")[0])
+      check("the browser's picture matches the X screen (normalised RMSE under 0.05)", rmse < 0.05, measure.stderr.strip())
       print(f"TIME browser part: {time.monotonic() - t0:.1f} s")
       assert not failures, failures
     '';
