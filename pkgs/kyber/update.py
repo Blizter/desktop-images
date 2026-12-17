@@ -1,0 +1,171 @@
+"""Writes pkgs/kyber/sources.json. Run through update.sh, which sets the environment and the clones."""
+
+import configparser
+import hashlib
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+work = Path(os.environ["KYBER_WORK"])
+old_path = Path(os.environ["KYBER_OLD_JSON"])
+old = json.loads(old_path.read_text()) if old_path.exists() else {}
+
+# Wraps only the client side (VLC) asks for: kymedia is configured with -Dbuild_client=disabled.
+CLIENT_ONLY_WRAPS = {"ogg", "samplerate"}
+# Submodules left out, as in work/Dockerfile.
+SKIPPED = {"subprojects/vlc", "subprojects/libvlcjni"}
+
+
+def run(*args, cwd=None):
+    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def old_hash(url, rev):
+    for entry in old.get("git", []) + old.get("wrapGit", []) + [old.get("web", {})]:
+        if entry.get("url") == url and entry.get("rev") == rev and entry.get("hash"):
+            return entry["hash"]
+    return None
+
+
+def prefetch(url, rev):
+    cached = old_hash(url, rev)
+    if cached:
+        return cached
+    out = json.loads(run("nix-prefetch-git", "--url", url, "--rev", rev, "--quiet"))
+    if "hash" in out:
+        return out["hash"]
+    return run("nix", "hash", "to-sri", "--type", "sha256", out["sha256"]).strip()
+
+
+def resolve(base, rel):
+    if re.match(r"^[a-z]+://", rel):
+        return rel
+    scheme, rest = base.split("://", 1)
+    return scheme + "://" + posixpath.normpath(posixpath.join(rest, rel))
+
+
+def submodules(repo, repo_url):
+    """(path, url, commit) of each submodule of a checkout, skipping the client-only ones."""
+    gm = repo / ".gitmodules"
+    if not gm.exists():
+        return []
+    cp = configparser.ConfigParser()
+    cp.read(gm)
+    found = []
+    for section in cp.sections():
+        path = cp[section]["path"]
+        if path in SKIPPED:
+            continue
+        tree = run("git", "ls-tree", "HEAD", path, cwd=repo).split()
+        found.append((path, resolve(repo_url, cp[section]["url"]), tree[2]))
+    return found
+
+
+git = []
+kysdk_url = "https://gitlab.com/kyber/core/kysdk.git"
+kysdk = work / "kysdk"
+root = {"name": "kysdk", "path": ".", "url": kysdk_url, "rev": os.environ["KYSDK_COMMIT_PIN"]}
+git.append(root)
+for path, url, commit in submodules(kysdk, kysdk_url):
+    git.append({"name": path, "path": path, "url": url, "rev": commit})
+    for sub, suburl, subcommit in submodules(kysdk / path, url):
+        git.append({"name": f"{path}/{sub}", "path": f"{path}/{sub}", "url": suburl, "rev": subcommit})
+
+web = {
+    "name": "kyber-web",
+    "url": "https://gitlab.com/kyber/apps/kyber-web.git",
+    "rev": os.environ["WEB_COMMIT_PIN"],
+}
+
+# kymedia's meson wraps
+wraps_dir = kysdk / "kymedia" / "subprojects"
+wrap_files, wrap_git = [], []
+for wrap in sorted(wraps_dir.glob("*.wrap")):
+    name = wrap.stem
+    if name in CLIENT_ONLY_WRAPS:
+        continue
+    cp = configparser.ConfigParser()
+    cp.read(wrap)
+    if "wrap-file" in cp:
+        w = cp["wrap-file"]
+        urls = [w["source_url"]] + ([w["source_fallback_url"]] if "source_fallback_url" in w else [])
+        wrap_files.append(
+            {
+                "name": name,
+                "filename": w["source_filename"],
+                "urls": urls,
+                "sha256": w["source_hash"],
+                "patchDirectory": w.get("patch_directory"),
+            }
+        )
+    elif "wrap-git" in cp:
+        w = cp["wrap-git"]
+        revision = w["revision"]
+        url = w["url"]
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            # a tag: pin the commit it names
+            out = run("git", "ls-remote", url, f"refs/tags/{revision}^{{}}", f"refs/tags/{revision}")
+            lines = [line.split("\t") for line in out.splitlines()]
+            peeled = [commit for commit, ref in lines if ref.endswith("^{}")]
+            revision = (peeled or [commit for commit, _ in lines])[0]
+        wrap_git.append(
+            {
+                "name": name,
+                "directory": w["directory"],
+                "url": url,
+                "rev": revision,
+                "tag": w["revision"] if w["revision"] != revision else None,
+                "patchDirectory": w.get("patch_directory"),
+            }
+        )
+    else:
+        sys.exit(f"{wrap}: unknown wrap type")
+
+for entry in git + wrap_git + [web]:
+    entry["hash"] = prefetch(entry["url"], entry["rev"])
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+locks = {
+    "kymedia": sha(kysdk / "kymedia/Cargo.lock"),
+    "kynput": sha(kysdk / "kynput/Cargo.lock"),
+    "kyctl": sha(kysdk / "kyctl/Cargo.lock"),
+    "web": sha(work / "kyber-web/Cargo.lock"),
+    "pnpm": sha(work / "kyber-web/pnpm-lock.yaml"),
+}
+old_locks = old.get("locks", {})
+old_hashes = old.get("vendorHashes", {})
+# A hash is kept only while its lock file is the one it was computed for.
+vendor = {k: (old_hashes.get(k, "") if old_locks.get(k) == v else "") for k, v in locks.items()}
+
+# chart.js: copied into the web client, which would otherwise load it from a CDN (work/Dockerfile).
+chartjs = old.get(
+    "chartjs",
+    {
+        "url": "https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js",
+        "sha256": "48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a",
+    },
+)
+
+doc = {
+    "version": os.environ["KYBER_VERSION_PIN"],
+    "roots": {"kysdk": os.environ["KYSDK_COMMIT_PIN"], "kyber_web": os.environ["WEB_COMMIT_PIN"]},
+    "git": git,
+    "web": web,
+    "wrapFiles": wrap_files,
+    "wrapGit": wrap_git,
+    "chartjs": chartjs,
+    "locks": locks,
+    "vendorHashes": vendor,
+}
+old_path.write_text(json.dumps(doc, indent=2) + "\n")
+empty = [k for k, v in vendor.items() if not v]
+if empty:
+    print(f"vendorHashes to fill with `nix build` (see README): {', '.join(empty)}")

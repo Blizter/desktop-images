@@ -1,0 +1,257 @@
+{
+  "version": "0.29.0",
+  "roots": {
+    "kysdk": "ebca32a08f6488ea23750943ded52119efd584d6",
+    "kyber_web": "02b32fa0c748b6388bdb2e2704603c39f91a1283"
+  },
+  "git": [
+    {
+      "name": "kysdk",
+      "path": ".",
+      "url": "https://gitlab.com/kyber/core/kysdk.git",
+      "rev": "ebca32a08f6488ea23750943ded52119efd584d6",
+      "hash": "sha256-VeciWVNVvynrFI7oSCq6h4Pzfo88Ge/datOHgx13+Uc="
+    },
+    {
+      "name": "kyctl",
+      "path": "kyctl",
+      "url": "https://gitlab.com/kyber/core/kyctl.git",
+      "rev": "92c632f9e889917a34aaa7697fb88b4991054b1c",
+      "hash": "sha256-E3RdMaYaHd94r6BXFbiTAuUBpIye+IDSGf4NVRRY9S4="
+    },
+    {
+      "name": "kymedia",
+      "path": "kymedia",
+      "url": "https://gitlab.com/kyber/core/kymedia.git",
+      "rev": "b0efdfa251a19274ff1d9bf6324deb6bee10c026",
+      "hash": "sha256-oMOoDjgqCr2hQD0sgWy3MP5UMKIKFQdzI5MyghhknNc="
+    },
+    {
+      "name": "kymedia/subprojects/txproto",
+      "path": "kymedia/subprojects/txproto",
+      "url": "https://gitlab.com/kyber/deps/txproto.git",
+      "rev": "7f84b9e76bab936f57f1c184e65fb2118a020f06",
+      "hash": "sha256-FVA6hxqLdxPjivDZHcfJCupWlPh4CALi8+b3rgpowu4="
+    },
+    {
+      "name": "kymedia/subprojects/vlc-rs",
+      "path": "kymedia/subprojects/vlc-rs",
+      "url": "https://gitlab.com/kyber/deps/vlc-rs.git",
+      "rev": "7cbfc51313b4bb3ab07be51505b7054e4e2c366b",
+      "hash": "sha256-HDjBC+sz8FDkLvQHcwj1GL2V0mPehSZa8sK/63aKf20="
+    },
+    {
+      "name": "kymedia/subprojects/libavconv",
+      "path": "kymedia/subprojects/libavconv",
+      "url": "https://gitlab.com/avconv/avconv.git",
+      "rev": "5ca80cca50573f212f2b20007b2642d4a7588a43",
+      "hash": "sha256-nkkzKMQqGppzWeRt+bCVc7O5laKbRCKLfrsIWA0eakY="
+    },
+    {
+      "name": "kymux",
+      "path": "kymux",
+      "url": "https://gitlab.com/kyber/core/kymux.git",
+      "rev": "af10dbb3ea016135c0ec8e01143179ad4bda005b",
+      "hash": "sha256-3hwgYPRoKl6HGfTIS8Byoqv0pXfhHh3UHYB0oH7HGKE="
+    },
+    {
+      "name": "kynput",
+      "path": "kynput",
+      "url": "https://gitlab.com/kyber/core/kynput.git",
+      "rev": "729244364151dfbb4e17beec3c361fe83349afb5",
+      "hash": "sha256-iaYpz0jMUV+2FOddMv17bHDfpas6uOz6vinXMPTD0dA="
+    },
+    {
+      "name": "kynput/external/libudev-sys",
+      "path": "kynput/external/libudev-sys",
+      "url": "https://gitlab.com/kyber/deps/libudev-sys.git",
+      "rev": "ce4f263551bc0c3903fc6a2ac416ec71510aacb5",
+      "hash": "sha256-68SLcHReGiuittDhO8Egv1keGegxb+M1L5vb8UKtb6U="
+    },
+    {
+      "name": "kynput/external/rust-sdl2",
+      "path": "kynput/external/rust-sdl2",
+      "url": "https://gitlab.com/kyber/deps/rust-sdl2.git",
+      "rev": "38ad0da9ff7b4b211e151570ab9510f3e8882f93",
+      "hash": "sha256-JPH584FiTT3fA9NSdl+jEr7OFp2SWpU+YHe1+m5H5L0="
+    },
+    {
+      "name": "kynput/external/vigem-client",
+      "path": "kynput/external/vigem-client",
+      "url": "https://gitlab.com/kyber/deps/vigem-client.git",
+      "rev": "874ab2aed14d413c6432414b75469784d26a0048",
+      "hash": "sha256-JVGOXumIQVrgFvw6VWJFC5bmKfZwZ6xbNF2t4KRxV94="
+    },
+    {
+      "name": "kyutil",
+      "path": "kyutil",
+      "url": "https://gitlab.com/kyber/core/kyutil.git",
+      "rev": "1ae6ee42ac1be9a91f0d25089da37e7f1ac3e42a",
+      "hash": "sha256-A3L+GSA8GD9oDp1D5cb6AG1BWkFrf5ajLdxcuSPKedw="
+    }
+  ],
+  "web": {
+    "name": "kyber-web",
+    "url": "https://gitlab.com/kyber/apps/kyber-web.git",
+    "rev": "02b32fa0c748b6388bdb2e2704603c39f91a1283",
+    "hash": "sha256-EeG2P7aSkIvTdyURzeCRorc3qYNqVqwfxCEsZCzJhms="
+  },
+  "wrapFiles": [
+    {
+      "name": "amf",
+      "filename": "AMF-1.5.0.tar.gz",
+      "urls": [
+        "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/archive/refs/tags/v1.5.0.tar.gz"
+      ],
+      "sha256": "bf80ee4a77a731c5a2351b4dd74f524a18806a70099ba66a8058d91aac1150b5",
+      "patchDirectory": "amf"
+    },
+    {
+      "name": "ffmpeg",
+      "filename": "FFmpeg-n8.1.tar.gz",
+      "urls": [
+        "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n8.1.tar.gz"
+      ],
+      "sha256": "dd308201bb1239a1b73185f80c6b4121f4efdfa424a009ce544fd00bf736bb2e",
+      "patchDirectory": "ffmpeg"
+    },
+    {
+      "name": "glslang",
+      "filename": "glslang-16.0.0.tar.gz",
+      "urls": [
+        "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.0.0.tar.gz"
+      ],
+      "sha256": "172385478520335147d3b03a1587424af0935398184095f24beab128a254ecc7",
+      "patchDirectory": "glslang"
+    },
+    {
+      "name": "libplacebo",
+      "filename": "libplacebo-7.351.0.tar.gz",
+      "urls": [
+        "https://github.com/haasn/libplacebo/archive/refs/tags/v7.351.0.tar.gz"
+      ],
+      "sha256": "716954501d9b76e6906fddda66febc5886493d0673dd265ec1e6e52f4e5cd7c6",
+      "patchDirectory": "libplacebo"
+    },
+    {
+      "name": "lua",
+      "filename": "lua-5.4.6.tar.gz",
+      "urls": [
+        "https://www.lua.org/ftp/lua-5.4.6.tar.gz"
+      ],
+      "sha256": "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88",
+      "patchDirectory": "lua"
+    },
+    {
+      "name": "opus",
+      "filename": "opus-1.6.1.tar.gz",
+      "urls": [
+        "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
+      ],
+      "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+      "patchDirectory": "opus"
+    },
+    {
+      "name": "spirv-cross",
+      "filename": "SPIRV-Cross-vulkan-sdk-1.4.313.0.tar.gz",
+      "urls": [
+        "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.313.0.tar.gz"
+      ],
+      "sha256": "7d1de24918bea9897753f7561d4d154f68ec89c36bb70c13598222b8039d4212",
+      "patchDirectory": "spirv-cross"
+    },
+    {
+      "name": "spirv-headers",
+      "filename": "SPIRV-Headers-vulkan-sdk-1.4.313.0.tar.gz",
+      "urls": [
+        "https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/refs/tags/vulkan-sdk-1.4.313.0"
+      ],
+      "sha256": "f68be549d74afb61600a1e3a7d1da1e6b7437758c8e77d664909f88f302c5ac1",
+      "patchDirectory": "spirv-headers"
+    },
+    {
+      "name": "spirv-tools",
+      "filename": "SPIRV-Tools-vulkan-sdk-1.4.313.0.tar.gz",
+      "urls": [
+        "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.313.0.tar.gz"
+      ],
+      "sha256": "6b60f723345ceed5291cceebbcfacf7fea9361a69332261fa08ae57e2a562005",
+      "patchDirectory": "spirv-tools"
+    },
+    {
+      "name": "vpl",
+      "filename": "libvpl-2.10.1.tar.gz",
+      "urls": [
+        "https://github.com/intel/libvpl/archive/refs/tags/v2.10.1.tar.gz"
+      ],
+      "sha256": "524299a7b920ac0de1f6913ca90515858ea3a8ea2daaea60f8e0be62f22c8041",
+      "patchDirectory": "vpl"
+    },
+    {
+      "name": "vulkan-headers",
+      "filename": "Vulkan-Headers-1.4.313.tar.gz",
+      "urls": [
+        "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.313.tar.gz"
+      ],
+      "sha256": "f3298b8dc620530493296759858a69b622f98ececa0e8c75488ad2000778148f",
+      "patchDirectory": "vulkan-headers"
+    },
+    {
+      "name": "vulkan-loader",
+      "filename": "Vulkan-Loader-1.4.313.tar.gz",
+      "urls": [
+        "https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/v1.4.313.tar.gz"
+      ],
+      "sha256": "0c2436993597f5bd0ee420b6b27632758ed3ab439043d251795fd13d4e70a2f3",
+      "patchDirectory": "vulkan-loader"
+    },
+    {
+      "name": "zlib",
+      "filename": "zlib-1.3.2.tar.gz",
+      "urls": [
+        "https://zlib.net/fossils/zlib-1.3.2.tar.gz",
+        "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz"
+      ],
+      "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+      "patchDirectory": "zlib"
+    }
+  ],
+  "wrapGit": [
+    {
+      "name": "nv-codec-headers",
+      "directory": "nv-codec-headers",
+      "url": "https://github.com/FFmpeg/nv-codec-headers.git",
+      "rev": "1889e62e2d35ff7aa9baca2bceb14f053785e6f1",
+      "tag": "n12.1.14.0",
+      "patchDirectory": "nv-codec-headers",
+      "hash": "sha256-WJYuFmMGSW+B32LwE7oXv/IeTln6TNEeXSkquHh85Go="
+    },
+    {
+      "name": "x264",
+      "directory": "x264",
+      "url": "https://code.videolan.org/videolan/x264.git",
+      "rev": "a8b68ebfaa68621b5ac8907610d3335971839d52",
+      "tag": null,
+      "patchDirectory": "x264",
+      "hash": "sha256-y5+JB1N/nHujimNaiYA7nrMf3guXsUi/Y04j3GwgUNY="
+    }
+  ],
+  "chartjs": {
+    "url": "https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js",
+    "sha256": "48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a"
+  },
+  "locks": {
+    "kymedia": "05886873090d680d46e9b64c2baeed4111050b012be8b681916346a815a31418",
+    "kynput": "2d94a41711a23b2c7bfb6583bfcf27b337b91f5f3ede81d5d6b7f2efeb9904fe",
+    "kyctl": "86ca5a8c824c37a8957d59587bfb62d852fa46a1d306ec28468ceb8f4922b4ee",
+    "web": "5ebbd82964aec4aaa61306f6f70cc457b53b77bbd57257d1212c317746693b71",
+    "pnpm": "332c04ccc99959d7206936beb4eb2e305876d6d3b255ee00928e325ce9b226c4"
+  },
+  "vendorHashes": {
+    "kymedia": "",
+    "kynput": "",
+    "kyctl": "",
+    "web": "",
+    "pnpm": ""
+  }
+}

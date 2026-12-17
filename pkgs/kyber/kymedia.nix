@@ -1,0 +1,192 @@
+# kymedia: FFmpeg ("libavconv") with x264 and Opus, txproto's capture, the watermark's Vulkan
+# stack (libplacebo, glslang, SPIRV, Vulkan loader), kyaudioreg, and kyavserver. The steps of
+# work/Dockerfile's `kymedia` stage, with the client (VLC) off.
+#
+# Meson runs with --wrap-mode=forcefallback, as there: every library comes from kymedia's own
+# wraps. Their sources are put in place before meson starts, so it needs no network:
+# wrap-file archives in subprojects/packagecache (meson checks their hashes), wrap-git
+# checkouts (x264, nv-codec-headers) in subprojects/<directory> with their patch directory
+# copied over, which is what meson does itself after a clone.
+{
+  lib,
+  stdenv,
+  fetchurl,
+  rustPlatform,
+  src,
+  sources,
+  version,
+  fetchRepo,
+  cargoDeps,
+  meson,
+  ninja,
+  pkg-config,
+  cmake,
+  cargo,
+  rustc,
+  cargo-c,
+  git,
+  gnupatch,
+  python3,
+  nasm,
+  autoconf,
+  automake,
+  libtool,
+  gettext,
+  bison,
+  flex,
+  ragel,
+  help2man,
+  perl,
+  wayland-scanner,
+  wayland-protocols,
+  wayland,
+  libdrm,
+  libgbm,
+  lcms2,
+  libpulseaudio,
+  libxcb,
+  libx11,
+  libxrandr,
+  libxkbcommon,
+  libva,
+  libvdpau,
+  libv4l,
+  alsa-lib,
+  libcap,
+  libedit,
+  libGL,
+  openssl,
+  udev,
+  libevdev,
+  libinput,
+}:
+let
+  python = python3.withPackages (
+    p: with p; [
+      jinja2
+      mako
+      markupsafe
+      setuptools
+    ]
+  );
+  wrapFile = w: fetchurl {
+    name = w.filename;
+    urls = w.urls;
+    inherit (w) sha256;
+  };
+in
+stdenv.mkDerivation {
+  pname = "kymedia";
+  inherit version src;
+
+  cargoRoot = "kymedia";
+  cargoDeps = cargoDeps.kymedia;
+
+  nativeBuildInputs = [
+    meson
+    ninja
+    pkg-config
+    cmake
+    cargo
+    rustc
+    cargo-c
+    rustPlatform.cargoSetupHook
+    rustPlatform.bindgenHook
+    git
+    gnupatch
+    python
+    nasm
+    autoconf
+    automake
+    libtool
+    gettext
+    bison
+    flex
+    ragel
+    help2man
+    perl
+    wayland-scanner
+  ];
+
+  buildInputs = [
+    wayland
+    wayland-protocols
+    libdrm
+    libgbm
+    lcms2
+    libpulseaudio
+    libxcb
+    libx11
+    libxrandr
+    libxkbcommon
+    libva
+    libvdpau
+    libv4l
+    alsa-lib
+    libcap
+    libedit
+    libGL
+    openssl
+    udev
+    libevdev
+    libinput
+  ];
+
+  # The build steps are ours (below), not the meson and cmake hooks'.
+  dontUseMesonConfigure = true;
+  dontUseCmakeConfigure = true;
+  dontUseNinjaBuild = true;
+  dontUseNinjaInstall = true;
+  dontUseNinjaCheck = true;
+  dontConfigure = true;
+  doCheck = false;
+
+  env.CARGO_NET_OFFLINE = "true";
+
+  postPatch = ''
+    patchShebangs kymedia
+  '';
+
+  buildPhase = ''
+    runHook preBuild
+
+    cd kymedia
+
+    # kyaudioreg, a shared library that meson's pkg-config lookup finds (build-kyaudioreg.sh).
+    (cd kyaudioreg && cargo cinstall --release --library-type=cdylib \
+      --prefix=$out --libdir=$out/lib)
+
+    # Sources of the wraps, in place of what meson would download.
+    mkdir -p subprojects/packagecache
+    ${lib.concatMapStrings (w: ''
+      cp ${wrapFile w} subprojects/packagecache/${w.filename}
+    '') sources.wrapFiles}
+    ${lib.concatMapStrings (w: ''
+      cp -r --no-preserve=mode ${fetchRepo w} subprojects/${w.directory}
+      cp -r --no-preserve=mode subprojects/packagefiles/${w.patchDirectory}/. subprojects/${w.directory}/
+    '') sources.wrapGit}
+
+    # libavconv is a submodule that meson's own wrap does not patch (build-linux.sh does this).
+    cp -a subprojects/packagefiles/libavconv/. subprojects/libavconv/
+
+    export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
+    meson setup build --prefix=$out --libdir=lib --buildtype=release \
+      --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled
+    meson compile -C build
+    meson install -C build
+
+    AVCONV_INCLUDE_DIR=$out/include AVCONV_LIB_DIR=$out/lib \
+      cargo build -p kyavserver --release
+    install -D target/release/kyavserver $out/bin/kyavserver
+
+    runHook postBuild
+  '';
+
+  dontInstall = true;
+
+  meta = {
+    description = "Kyber's media stack: FFmpeg, capture, encoders and kyavserver";
+    license = lib.licenses.agpl3Plus;
+    platforms = [ "x86_64-linux" ];
+  };
+}

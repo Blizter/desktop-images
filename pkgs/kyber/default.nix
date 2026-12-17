@@ -1,0 +1,94 @@
+# Kyber (the remote-desktop streaming stack), built from source as five derivations:
+# kyber-src (the pinned trees), kymedia (FFmpeg and friends, kyavserver), kynput (kynputserver),
+# kyber-web (the web client) and kyber (kycontroller, with the other four assembled).
+#
+# Everything the builds fetch is pinned by hash in sources.json, written by update.sh from the
+# commits the Kyber release tags name. The same four patches as work/Dockerfile are applied
+# (patches/, copied from work/patches). README.md says how to update it.
+{
+  lib,
+  newScope,
+  fetchgit,
+  fetchurl,
+  runCommand,
+  linkFarm,
+  rustPlatform,
+}:
+lib.makeScope newScope (
+  self:
+  let
+    sources = lib.importJSON ./sources.json;
+    inherit (sources) version;
+
+    # One pinned git repository, without its submodules (they are pinned entries of their own).
+    fetchRepo =
+      entry:
+      fetchgit {
+        name = "${lib.replaceStrings [ "/" ] [ "-" ] entry.name}-${lib.substring 0 8 entry.rev}-src";
+        inherit (entry) url rev hash;
+      };
+
+    byName = name: lib.findFirst (e: e.name == name) (throw "kyber: no ${name} in sources.json") sources.git;
+    vendor =
+      name: src: hash:
+      rustPlatform.fetchCargoVendor {
+        name = "kyber-${name}-${version}";
+        inherit src hash;
+      };
+  in
+  {
+    inherit sources version fetchRepo;
+
+    # kysdk with its submodules in place (VLC and its Android binding left out, as in
+    # work/Dockerfile): the tree every Rust workspace and meson project below builds in.
+    src =
+      let
+        root = lib.findFirst (e: e.path == ".") null sources.git;
+        subs = lib.filter (e: e.path != ".") sources.git; # parents come before their children
+      in
+      runCommand "kyber-src-${version}" { } ''
+        cp -r --no-preserve=mode ${fetchRepo root} $out
+        ${lib.concatMapStrings (e: ''
+          rm -rf $out/${e.path}
+          cp -r --no-preserve=mode ${fetchRepo e} $out/${e.path}
+        '') subs}
+      '';
+
+    webSrc = fetchRepo sources.web;
+
+    # Fixed-output downloads of the Cargo.lock and pnpm-lock.yaml files.
+    cargoDeps = {
+      kymedia = vendor "kymedia" (fetchRepo (byName "kymedia")) sources.vendorHashes.kymedia;
+      kynput = vendor "kynput" (fetchRepo (byName "kynput")) sources.vendorHashes.kynput;
+      kyctl = vendor "kyctl" (fetchRepo (byName "kyctl")) sources.vendorHashes.kyctl;
+      web = vendor "web" (fetchRepo sources.web) sources.vendorHashes.web;
+    };
+
+    chartjs = fetchurl {
+      inherit (sources.chartjs) url sha256;
+      name = "chart.umd.min.js";
+    };
+
+    patches = {
+      kynput = ./patches/kynput-xtest-input.patch;
+      kyctl = ./patches/kyctl-seat-takeover.patch;
+      webPortalLogin = ./patches/kyber-web-portal-login.patch;
+      webAudioBuffer = ./patches/kyber-web-audio-buffer.patch;
+    };
+
+    kymedia = self.callPackage ./kymedia.nix { };
+    kynput = self.callPackage ./kynput.nix { };
+    kyber-web = self.callPackage ./web.nix { };
+    kyber = self.callPackage ./kyber.nix { };
+
+    # Every fixed-output download, for `nix build` to print the hash of one that moved.
+    fixedOutputs = linkFarm "kyber-fixed-outputs-${version}" (
+      lib.mapAttrsToList (name: path: { inherit name path; }) (
+        lib.mapAttrs' (n: v: lib.nameValuePair "cargo-${n}" v) self.cargoDeps
+        // {
+          pnpm = self.kyber-web.pnpmDeps;
+        }
+      )
+    );
+  }
+)

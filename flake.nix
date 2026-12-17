@@ -19,6 +19,12 @@
       );
     in
     {
+      # Kyber: `pkgs.kyber` and its parts (kymedia, kynput, kyber-web), for other flakes too.
+      overlays = rec {
+        kyber = final: _prev: { kyberScope = final.callPackage ./pkgs/kyber { }; };
+        default = kyber;
+      };
+
       nixosModules = {
         appliance = import ./modules/appliance.nix;
         session = import ./modules/session;
@@ -42,7 +48,24 @@
         };
       };
 
-      packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
+      packages.x86_64-linux =
+        let
+          pkgs = import nixpkgs {
+            system = "x86_64-linux";
+            overlays = [ self.overlays.kyber ];
+          };
+          kyberParts = pkgs.kyberScope;
+        in
+        {
+          spike-vm = spike.config.system.build.incusVmImage;
+          inherit (kyberParts)
+            kymedia
+            kynput
+            kyber-web
+            kyber
+            fixedOutputs
+            ;
+        };
 
       checks = lib.genAttrs systems (
         system:
