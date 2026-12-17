@@ -38,7 +38,7 @@ in
 rec {
   inherit seed seedUserNet seedWithEnv mkNetwork defaultNetwork sessionEnv idp;
   mkNode = persistentHome: mkNodeWith { inherit persistentHome; seedDisc = seed; };
-  mkNodeWith = { persistentHome, seedDisc, cores ? 4, memory ? 6144, withIdp ? true }: {
+  mkNodeWith = { persistentHome, seedDisc, cores ? 4, memory ? 6144, withIdp ? true, homeImage ? home }: {
     imports = with self.nixosModules; [
       appliance
       session
@@ -58,7 +58,7 @@ rec {
       (if persistentHome
         # A writable home that outlives a power-off: the test creates the file before the first boot.
         then "-drive file=$(dirname $NIX_DISK_IMAGE)/home.raw,if=none,id=home,format=raw"
-        else "-drive file=${home},if=none,id=home,format=raw,snapshot=on")
+        else "-drive file=${homeImage},if=none,id=home,format=raw,snapshot=on")
       "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
       "-drive file=${seedDisc}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
       "-device scsi-cd,drive=seed,bus=scsi0.0"

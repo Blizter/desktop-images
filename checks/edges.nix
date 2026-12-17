@@ -29,7 +29,6 @@ let
       environment.systemPackages = [ pkgs.chromium pkgs.python3 ];
     };
     testScript = { nodes, ... }: ''
-      import json
       import re
       import time
       from datetime import timedelta
@@ -94,12 +93,28 @@ let
     '';
   };
 
-  mkFail = { name, tls ? true, extra ? "", withIdp ? true }: mkNodeWith {
-    persistentHome = false;
-    memory = 3072;
-    cores = 2;
-    inherit withIdp;
-    seedDisc = seedFor "${name}-seed" extra tls;
+  mkFail = { name, tls ? true, extra ? "", withIdp ? true }: { lib, ... }: {
+    imports = [ (mkNodeWith {
+      persistentHome = false;
+      memory = 3072;
+      cores = 2;
+      inherit withIdp;
+      seedDisc = seedFor "${name}-seed" extra tls;
+    }) ];
+    # Test only: the VM powers off within seconds of the failure, faster than a poll can ask, so a
+    # service records what happened into the directory shared with the host.
+    systemd.services.windbreak-test-recorder = {
+      wantedBy = [ "multi-user.target" ];
+      path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
+      script = ''
+        journalctl -f -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/xchg/journal &
+        while true; do
+          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/xchg/events
+          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/xchg/events
+          sleep 0.2
+        done
+      '';
+    };
   };
 
   failclosed = pkgs.testers.nixosTest {
@@ -121,24 +136,21 @@ let
 
 
       def watch_until_off(machine, limit):
-          """Poll the VM until it is gone: was 8443 ever open, how often was the unit started, what did it say."""
-          seen = {"listened": False, "starts": set(), "journal": ""}
+          """Wait for the VM to be gone; read what the recorder wrote: was 8443 ever open, how many unit invocations, the journal."""
           started = time.monotonic()
           while time.monotonic() - started < limit:
               try:
-                  status, output = machine.execute(
-                      "(ss -Hltn | grep -q ':8443 ' && echo LISTENING); systemctl show -p NRestarts -p InvocationID --value windbreak-desktop.service; "
-                      "journalctl -u windbreak-desktop.service --no-pager -o cat | tail -30",
-                      timeout=10,
-                  )
+                  machine.execute("true", timeout=5)
               except Exception:
-                  return seen, time.monotonic() - started
-              seen["listened"] |= "LISTENING" in output
-              lines = output.splitlines()
-              seen["starts"] |= {line for line in lines if re.fullmatch(r"[0-9a-f]{32}", line)}
-              seen["journal"] = output or seen["journal"]
+                  break
               time.sleep(0.5)
-          return None, limit
+          else:
+              return None, limit
+          took = time.monotonic() - started
+          events = (machine.shared_dir / "events").read_text() if (machine.shared_dir / "events").exists() else ""
+          journal = (machine.shared_dir / "journal").read_text() if (machine.shared_dir / "journal").exists() else ""
+          starts = {line for line in events.splitlines() if re.fullmatch(r"[0-9a-f]{32}", line)}
+          return {"listened": "LISTENING" in events, "starts": starts, "journal": journal}, took
 
 
       import re
@@ -180,15 +192,13 @@ let
   xcu = pkgs.testers.nixosTest {
     name = "windbreak-session-xcu";
     nodes = pkgs.lib.genAttrs [ "empty" "garbage" ] (kind: { lib, ... }: {
-      imports = [ (mkNodeWith { persistentHome = false; memory = 4096; cores = 2; seedDisc = seedFor "xcu-seed" "" true; }) ];
-      # The node's home disk is the prepared one (replaces the blank 2 GiB one of mkNodeWith).
-      virtualisation.qemu.options = lib.mkForce [
-        "-device virtio-scsi-pci,id=scsi0"
-        "-drive file=${brokenHome kind (if kind == "empty" then "" else "garbage: a power cut, not xml <<<")},if=none,id=home,format=raw,snapshot=on"
-        "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
-        "-drive file=${seedFor "xcu-seed-${kind}" "" true}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
-        "-device scsi-cd,drive=seed,bus=scsi0.0"
-      ];
+      imports = [ (mkNodeWith {
+        persistentHome = false;
+        memory = 4096;
+        cores = 2;
+        seedDisc = seedFor "xcu-seed" "" true;
+        homeImage = brokenHome kind (if kind == "empty" then "" else "garbage: a power cut, not xml <<<");
+      }) ];
     });
     testScript = ''
       from datetime import timedelta
