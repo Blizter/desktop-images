@@ -347,6 +347,7 @@ let
   };
   session = pkgs.writeShellApplication {
     name = "windbreak-desktop-session";
+    excludeShellChecks = [ "SC2317" "SC2329" ]; # cleanup and stop are reached through traps
     runtimeInputs = with pkgs; [
       coreutils
       dbus
@@ -358,13 +359,13 @@ let
       xset
     ];
     text = ''
-      # shellcheck disable=SC2317,SC2329 # cleanup and stop are reached through traps
       # Starts X (dummy driver), a session bus and the Xfce session; returns when the session ends.
       # Exit status: that of xfce4-session, or 1 when X dies first.
       export HOME=''${HOME:-/home/user}
       export XDG_RUNTIME_DIR=''${RUNTIME_DIRECTORY:-''${XDG_RUNTIME_DIR:-/tmp/desktop/run}}
       export DISPLAY=''${DISPLAY:-:0}
-      mkdir -p -m 700 "$XDG_RUNTIME_DIR" /tmp/xkb
+      mkdir -p "$XDG_RUNTIME_DIR" /tmp/xkb
+      chmod 700 "$XDG_RUNTIME_DIR"
 
       export PATH="$PATH:/run/current-system/sw/bin"
       export XDG_CONFIG_DIRS=${xdgConfig}/xdg:/run/current-system/sw/etc/xdg
@@ -384,7 +385,7 @@ let
         rm -f "$HOME/.config/xfce4/xfconf/xfce-perchannel-xml/$channel.xml"
       done
 
-      xorg_pid= session_pid= bus_pid=
+      xorg_pid="" session_pid="" bus_pid=""
       cleanup() {
         trap - EXIT
         # shellcheck disable=SC2086 # empty ones must vanish
