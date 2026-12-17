@@ -8,11 +8,12 @@
 let
   inherit (import ./nodes.nix { inherit self pkgs; }) mkNodeWith seedWithEnv defaultNetwork mkNetwork idp;
 
-  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "info" }:
+  mk = { name, desktopCores ? 4, clientCores ? 4, iterations ? 10, browser ? true, cycles ? 0, logLevel ? "info,txproto=debug" }:
     pkgs.testers.nixosTest {
       inherit name;
       globalTimeout = 10800;
-      nodes.desktop = mkNodeWith {
+      nodes.desktop = { lib, ... }: {
+        imports = [ (mkNodeWith {
         persistentHome = false;
         cores = desktopCores;
         seedDisc = seedWithEnv "${name}-seed" "KYBER_LOG_LEVEL=${logLevel}\n" (mkNetwork {
@@ -20,6 +21,9 @@ let
           gateway = "10.0.2.2";
           dns = "10.0.2.3";
         });
+        }) ];
+        # Debug logging must not flood the serial console (that killed a run): the journal is read afterwards.
+        services.journald.settings.Journal.ForwardToConsole = lib.mkForce "no";
       };
       nodes.client = {
         virtualisation.memorySize = 3072;
@@ -75,6 +79,24 @@ let
                 cyc = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
                 row["ws_first_video_s"] = [c.get("first_video_s") for c in cyc]
                 row["ws_first_audio_s"] = [c.get("first_audio_s") for c in cyc]
+            full = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -v 'quinn\\|h2::\\|libx264 - frame\\|Dropping filtered'")[1].splitlines()
+            by_pid = {}
+            kinds = {}
+            for line in full:
+                m = re.search(r"\[(\d+)\] ", line)
+                if m:
+                    by_pid.setdefault(m.group(1), []).append(line[:230])
+                    k = re.search(r"Start Kymux (Video|Audio)", line)
+                    if k:
+                        kinds[m.group(1)] = k.group(1)
+            failed = [p for p, k in kinds.items() if not any("Send config packet" in l for l in by_pid[p])]
+            good = [p for p, k in kinds.items() if k == "Video" and p not in failed]
+            row["video_processes"] = sum(1 for k in kinds.values() if k == "Video")
+            row["video_without_config"] = sum(1 for p in failed if kinds[p] == "Video")
+            row["audio_without_config"] = sum(1 for p in failed if kinds[p] == "Audio")
+            for label, pids in (("FAILED", [p for p in failed if kinds[p] == "Video"][:2]), ("GOOD", good[:1])):
+                for p in pids:
+                    print(f"ITERATION {index} {label} video process {p}\n" + "\n".join(by_pid[p][:150]))
             journal = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -v 'actix_web\\|quinn\\|h2::' | grep -E '%s' | cut -c1-200" % KEY)[1]
             print(f"ITERATION {index} SERVER LOG\n" + journal)
             row["server_config_packets"] = len(re.findall(r"onfig packet", journal))
