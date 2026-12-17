@@ -244,7 +244,7 @@ let
           office.fail(f"as-desktop bash -c 'command -v {program}'")
       xset = as_desktop("xset q")
       print(xset)
-      assert "DPMS is Disabled" in xset, xset
+      assert "DPMS is Enabled" not in xset, xset  # the dummy X server may not offer DPMS at all
       assert re.search(r"timeout:\s+0\s", xset), xset
       assert re.search(r"prefer blanking:\s+no", xset), xset
       # The Start menu has no log-out, lock, switch-user or power buttons; the kiosk file refuses the rest.

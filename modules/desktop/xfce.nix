@@ -411,7 +411,8 @@ let
       xset q >/dev/null || { cat "$XDG_RUNTIME_DIR/xorg.log" >&2; exit 1; }
       xset s off s noblank -dpms
 
-      dbus-daemon --session --fork --print-address=3 --print-pid=4 \
+      # The socket lives in the runtime directory: the unit has a private /tmp.
+      dbus-daemon --session --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
         3>"$XDG_RUNTIME_DIR/bus-address" 4>"$XDG_RUNTIME_DIR/bus-pid"
       DBUS_SESSION_BUS_ADDRESS=$(<"$XDG_RUNTIME_DIR/bus-address")
       export DBUS_SESSION_BUS_ADDRESS
