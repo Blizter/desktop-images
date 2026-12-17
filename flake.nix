@@ -106,6 +106,7 @@
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
       packages.x86_64-linux.stall-a = stall.stall-a;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
+      packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
       packages.x86_64-linux.stall-b-ws = stall.stall-b-ws;
       packages.x86_64-linux.stall-a-ws-active = stall.stall-a-ws-active;
       packages.x86_64-linux.stall-b = stall.stall-b;

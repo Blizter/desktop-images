@@ -4,7 +4,7 @@
 # A video encoder that never sends its first packet is still alive at that age; this shows where it waits.
 mkdir -p /tmp/samples
 while true; do
-  for p in $(pgrep kyavserver); do
+  for p in $(ps -eo pid,comm | awk '$2 ~ /kyavserver|pulse/ {print $1}'); do
     age=$(ps -o etimes= -p "$p" | tr -d ' ')
     if [ "${age:-0}" -ge 4 ] && [ ! -e "/tmp/samples/$p" ]; then
       mkdir -p "/tmp/samples/$p"

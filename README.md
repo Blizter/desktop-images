@@ -216,7 +216,7 @@ Dockerfile). VLC and libvlcjni are left out (client only), as there.
   generated key tables came out in a different order, so `libkynput.so` and the wasm differed in
   code and in function numbering. The `kyber-source` tarball and the smoke check were not
   rebuilt. `reproduce` can be switched on for these derivations.
-- **Now verified, in the office session's tests** (`session-office`, `browser-office`): `kycontroller`
+- **Now verified, in the office session's tests** (`session-office`, `session-dataplane` and the browser probe `browser-office-probe`): `kycontroller`
   serving the page together with a running `kyavserver` (the session's X display and PulseAudio); the
   web client in a browser with Binaryen 133's `wasm-opt` instead of 116 (Chromium 158 headless loads the
   wasm, signs in, streams over WebTransport and shows the desktop). **Not verified**: the Vulkan
@@ -380,8 +380,9 @@ weekly. The existing images workflow stays unchanged.
 `modules/device/laptop.nix` and `modules/apps/office.nix`. Outputs: `nixosConfigurations.office`,
 `packages.x86_64-linux.desktop-office-vm` (the Incus artefact), and the checks `desktop-office` (a
 three-VM `nixosTest`: the desktop), `session-office` (two VMs: streaming, keyring, stop and recovery),
-`browser-office` (two VMs: a headless Chromium streams the desktop) and `desktop-office-closure` (the
-closure policy). All need KVM.
+`session-dataplane`, `session-failclosed`, `session-xcu`, `desktop-office-closure` (the closure policy),
+and, as a package rather than a check because it is not stable, `browser-office-probe` (two VMs: a headless
+Chromium streams the desktop). All need KVM.
 
 - **Desktop:** Xfce 4.20 on Xorg's dummy driver at the device class's size (laptop: 1920x1080,
   `Xft.dpi` 96, 32 px panel), software rendering (llvmpipe), no display manager, no login screen,
@@ -544,7 +545,9 @@ text is recovered, not saved: the user must save it.
 | Check | What it runs | Result at its commit |
 |---|---|---|
 | `session-office` | two VMs: Kyber config and https with the operator's certificate; sign-in matrix; listeners; PulseAudio; keyring; session-end hook; a headless client (`checks/kyber_probe.py`) over WebSocket for 12 s; the QUIC listener; menu log-out and `systemctl stop` with unsaved Writer text; recovery after reboot; the orderly-stop marker | see the pull request |
-| `browser-office` | a second VM with headless Chromium opens the web client with the realm's token and streams | see the pull request |
+| `session-failclosed` | no TLS pair, identity provider unreachable at start, a data-plane port outside the range: nothing listens on 8443, the unit starts once, the VM powers off (not for the port: see the README text) | see the pull request |
+| `session-dataplane` | operator-style `KYBER_DATAPLANE_PORT=20000`: Kyber listens on UDP 20000, the firewall accepts that and nothing else new, a browser streams through it | see the pull request |
+| `session-xcu` | a home whose `registrymodifications.xcu` is empty, or not XML: the session starts, the file is moved aside with a warning, the AutoRecovery defaults are in the new one | see the pull request |
 | `desktop-office` | the P3 checks, Element without the keyring dialog, stop sequence timing | see the pull request |
 
 `kyber_probe.py` is a headless client for Kyber's WebSocket transport (login, control plane, `start_session`,
@@ -553,7 +556,7 @@ video messages, 1.1 MB (744 kbit/s), the first after 0.7 s, H.264 in Annex B wit
 505 audio messages (Opus; silence); the agent answered `attached: true` while it was connected and
 `attached: false` after it logged out.
 
-`browser-office`: Chromium 158 headless on a second VM opens `https://<desktop>:8443/webclient/#kyber=<token>`
+`browser-office-probe` (a package, not a check: `nix build .#packages.x86_64-linux.browser-office-probe`; it is not stable): Chromium 158 headless on a second VM opens `https://<desktop>:8443/webclient/#kyber=<token>`
 (the portal's hand-off). It loads Kyber's wasm (built with Binaryen 133's `wasm-opt`: the module compiles and
 runs), supports H.264 through WebCodecs, signs in, connects the control plane, starts a session over
 WebTransport (QUIC, UDP 8443) and reaches the page's status `Streaming` with a 1920x1080 canvas. The test
@@ -564,10 +567,11 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 ### What the next packages need
 
 - **Infrastructure (P5):** the images map and DesktopProfile `office` (`spec.image` ghcr). The operator must
-  set `WINDBREAK_SESSION_END`, `KYBER_OIDC_*`, the TLS pair and the keyring key as for `work`. **A
-  `KYBER_DATAPLANE_PORT` other than 8443 is not reachable:** Kyber listens on that UDP port, the NixOS
-  firewall opens UDP 8443 only (`modules/appliance.nix`). Today `work`'s profile sets it; either the profile
-  leaves it unset for `office`, or the firewall learns the port.
+  set `WINDBREAK_SESSION_END`, `KYBER_OIDC_*`, the TLS pair and the keyring key as for `work`.
+  `KYBER_DATAPLANE_PORT` may be any port in 20000-20999 (or 8443): the image opens exactly that UDP port
+  (see "The stream's own UDP port"; tested in `session-dataplane` with 20000). A port outside the range
+  stops the desktop from starting. If the operator's `--stream-ports` range changes, so must
+  `windbreak.kyber.dataplanePorts`.
 - **Release:** the qcow2 is 2.40 GiB, above GitHub's 2 GiB asset limit. The design's fallback is
   `oras push ghcr.io/blizter/desktop-office-vm:<version>` with the qcow2 and the metadata tarball as layers,
   and `oras pull` in the infrastructure pipeline, with both sha256 files checked. The image module and this
@@ -641,7 +645,7 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   the failing runs; the client's Chromium main process was at 98 % of a CPU). Treat the check as a probe of
   the browser path, not a gate; the WebSocket probe in `session-office` is the stable proof of
   encoded video.
-- Not tested: `KYBER_DATAPLANE_PORT`, a reconnect or seat takeover, real GPU-less frame rates at load, touch.
+- Not tested: a reconnect or seat takeover, real GPU-less frame rates at load, touch.
 
 ### Measurements (builder VM `nix-builder`, shared with other builds; test VMs 4 vCPU, 6 GiB, KVM)
 
