@@ -29,7 +29,7 @@ let
     port=$(${pkgs.gnused}/bin/sed -n 's/^KYBER_DATAPLANE_PORT=//p' /etc/windbreak/session.env | ${pkgs.coreutils}/bin/tail -n 1)
     [ -n "$port" ] || { echo "windbreak-dataplane-port: no KYBER_DATAPLANE_PORT: the stream stays on UDP 8443"; exit 0; }
     case $port in
-      "" | *[!0-9]* | 0*) echo "windbreak-dataplane-port: KYBER_DATAPLANE_PORT is not a port number: $port" >&2; exit 1 ;;
+      "" | *[!0-9]* | 0* | ??????*) echo "windbreak-dataplane-port: KYBER_DATAPLANE_PORT is not a port number (1 to 5 digits): $port" >&2; exit 1 ;;
     esac
     if [ "$port" -ne 8443 ] && { [ "$port" -lt ${toString ports.from} ] || [ "$port" -gt ${toString ports.to} ]; }; then
       echo "windbreak-dataplane-port: UDP port $port is outside ${toString ports.from}-${toString ports.to}" >&2
@@ -228,6 +228,8 @@ in
       before = [ "windbreak-desktop.service" ];
       wantedBy = [ "windbreak-desktop.service" ];
       unitConfig.ConditionPathExists = "/etc/windbreak/session.env";
+      # A refused port powers the VM off, as a missing TLS pair does: the operator sees it gone at once.
+      unitConfig.FailureAction = "poweroff";
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -236,7 +238,7 @@ in
         StandardError = "journal+console";
       };
     };
-    # No port is no stream: a refused port stops the desktop from starting (the VM stays up, unreachable).
+    # No port is no stream: a refused port powers the VM off.
     systemd.services.windbreak-desktop = {
       requires = [ "windbreak-dataplane-port.service" ];
       after = [ "windbreak-dataplane-port.service" ];

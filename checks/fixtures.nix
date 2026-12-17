@@ -183,7 +183,15 @@ let
             super().__init__(*args, directory=root + "/www", **kwargs)
         def guess_type(self, path):
             return "application/json"
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 9443), Handler)
+    class Server(http.server.ThreadingHTTPServer):
+        def shutdown_request(self, request):
+            # TLS close_notify before the socket closes: Kyber's key fetch fails without it.
+            try:
+                request.unwrap()
+            except Exception:
+                pass
+            super().shutdown_request(request)
+    server = Server(("127.0.0.1", 9443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(root + "/server.crt", root + "/server.key")
     server.socket = context.wrap_socket(server.socket, server_side=True)

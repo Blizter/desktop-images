@@ -456,7 +456,7 @@ VM off. The session agent is not in the unit (see "Agent").
   `windbreak-dataplane-port.service` (after the seed, before the desktop), reads the value from
   `session.env`, refuses it unless it is a number in `windbreak.kyber.dataplanePorts` (20000-20999, or
   8443) and adds one rule, `UDP <port> accept`, to `nixos-fw`. A refused value stops the desktop from
-  starting (the VM stays up and unreachable; the operator's start timeout deletes it), and `windbreak-kyber`
+  starting and powers the VM off at once (as a missing TLS pair does; tested with 30000 and with a value of more than 5 digits), and `windbreak-kyber`
   checks the range again. If the operator's range changes, the option must change with it.
 - **Keyring:** `windbreak.desktop.hooks.keyring` runs gnome-keyring unlocked, with no prompt. It derives a
   password from `/run/windbreak/keyring/key` (SHAKE-256, hex), starts
@@ -622,9 +622,12 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   in the profile defaults; the test records whether it appears).
 - Sound: only that the null sink and its monitor exist at 48 kHz, and that Kyber's audio stream delivers
   Opus packets (silence). Not heard.
-- Input: a client's keyboard and pointer reach X through XTEST; the probe starts the input service but sends
-  no input. The web client's input in the browser test is not exercised either.
-- Kyber stops with the session if its identity provider cannot be reached at start.
+- Input: a client's keyboard and pointer reach X through XTEST; the WebSocket probe sends mouse positions over
+  Kyber's input path (they reset the agent's idle time), not keys or buttons. The web client's input in the browser
+  test is not exercised.
+- Kyber stops with the session if its identity provider cannot be reached at start: one failed key fetch at
+  session start powers the session off and nothing retries it. In the lab, a Keycloak restart during a session
+  start fails that session.
 - **gnome-keyring 50 aborts on one kind of read** (`KNOWN-LIMIT` in `session-office`, kept as an observation, not
   fixed): reading a collection's `Locked` property over a fresh D-Bus connection that opened no session makes
   `gnome-keyring-daemon` abort (assertions in `gkd_secret_service_get_pkcs11_session`); libsecret clients do

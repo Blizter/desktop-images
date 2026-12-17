@@ -845,6 +845,7 @@ in
       # (systemd stops windbreak-desktop.service, then unmounts the home) and power the VM off.
       # Nothing else in the session reads the key (no xfce4-power-manager).
       HandlePowerKey = "poweroff";
+      HandleRebootKey = "poweroff";
       HandleSuspendKey = "ignore";
       HandleHibernateKey = "ignore";
       HandleLidSwitch = "ignore";

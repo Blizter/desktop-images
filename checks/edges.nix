@@ -122,6 +122,7 @@ let
     nodes.notls = mkFail { name = "notls"; tls = false; };
     nodes.noidp = mkFail { name = "noidp"; withIdp = false; };
     nodes.badport = mkFail { name = "badport"; extra = "KYBER_DATAPLANE_PORT=30000\n"; };
+    nodes.longport = mkFail { name = "longport"; extra = "KYBER_DATAPLANE_PORT=1234567\n"; };
     testScript = ''
       import time
       from datetime import timedelta
@@ -155,32 +156,28 @@ let
 
       import re
       start_all()
-      for machine in [notls, noidp]:
-          machine.wait_for_unit("windbreak-seed.service")
-      for machine, needle in [(notls, "cannot read"), (noidp, "Failed to fetch OpenID configuration")]:
+      # (node, text the journal must hold, how often the desktop unit may have started)
+      cases = [
+          (notls, "cannot read", 1),
+          (noidp, "Failed to fetch OpenID configuration", 1),
+          (badport, "outside 20000-20999", 0),
+          (longport, "not a port number (1 to 5 digits)", 0),
+      ]
+      for machine, needle, starts in cases:
           seen, took = watch_until_off(machine, 150)
           if seen:
-              print(f"{machine.name}: end of the VM after {took:.1f} s; the lines that say why:\n" + "\n".join(l for l in seen["journal"].splitlines() if re.search("windbreak-kyber|OpenID|nvalid|exited|the session is down|cannot|stopp", l)))
+              print(f"{machine.name}: end of the VM after {took:.1f} s; the lines that say why:\n" + "\n".join(l for l in seen["journal"].splitlines() if re.search("windbreak-kyber|windbreak-dataplane|OpenID|nvalid|exited|the session is down|cannot|stopp", l)))
           else:
               print(f"{machine.name}: the VM was still up after {took:.1f} s")
           check(f"{machine.name}: the VM powers off by itself", seen is not None, f"{took:.1f}")
           if seen is not None:
               check(f"{machine.name}: nothing ever listened on 8443", not seen["listened"])
-              check(f"{machine.name}: the desktop unit started exactly once (no restart loop)", len(seen["starts"]) == 1, str(seen["starts"]))
-              check(f"{machine.name}: the unit said why" + (f" ({needle})" if needle else ""), needle in seen["journal"], seen["journal"][-300:])
+              check(f"{machine.name}: the desktop unit started {starts} time(s) (no restart loop)", len(seen["starts"]) == starts, str(seen["starts"]))
+              check(f"{machine.name}: the unit said why ({needle})", needle in seen["journal"], seen["journal"][-300:])
 
       # They powered off by themselves: tell the driver, which would otherwise talk to them at the end.
-      for machine in [notls, noidp]:
+      for machine, _, _ in cases:
           machine.wait_for_shutdown()
-
-      badport.wait_for_unit("windbreak-seed.service")
-      badport.wait_until_succeeds("systemctl is-failed windbreak-dataplane-port.service", timeout=timedelta(seconds=60))
-      time.sleep(20)
-      print("badport journal:\n" + badport.succeed("journalctl -u windbreak-dataplane-port.service -u windbreak-desktop.service --no-pager -o cat"))
-      check("badport: the firewall step refused a port outside the range", badport.execute("systemctl is-failed windbreak-dataplane-port.service")[0] == 0)
-      check("badport: the desktop did not start", badport.execute("systemctl is-active windbreak-desktop.service")[0] != 0)
-      check("badport: nothing listens on 8443", badport.execute("ss -Hltn | grep -q ':8443 '")[0] != 0)
-      check("badport: no rule for UDP 30000", "30000" not in badport.succeed("iptables -S nixos-fw"))
       assert not failures, failures
     '';
   };
