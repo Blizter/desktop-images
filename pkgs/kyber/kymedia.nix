@@ -31,6 +31,7 @@
   autoconf,
   automake,
   libtool,
+  lua5_4,
   gettext,
   bison,
   flex,
@@ -99,6 +100,7 @@ stdenv.mkDerivation {
     autoconf
     automake
     libtool
+    lua5_4 # its luac: the lua wrap builds one only when none is on PATH, and that one does not link
     gettext
     bison
     flex
@@ -190,7 +192,7 @@ stdenv.mkDerivation {
         for log in build/meson-logs/*-configure.log; do echo "== $log"; tail -n 40 "$log"; done
         exit 1
       }
-    meson compile -C build
+    meson compile -C build --ninja-args=-k0
     meson install -C build
 
     AVCONV_INCLUDE_DIR=$out/include AVCONV_LIB_DIR=$out/lib \
