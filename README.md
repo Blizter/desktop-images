@@ -486,9 +486,9 @@ limits; `KillMode=mixed` sends SIGTERM to the script alone) runs, inside `windbr
 
 The menu's log-out takes the same steps from 4 on (step 3 is Xfce's own). Every wait is bounded by the stop
 budget; what remains is killed by the unit. Observed in the test (shared builder, KVM): Writer, Firefox,
-Element and Nextcloud open, `systemctl stop`: the session was down 11 to 12 s after the request, the VM
-off 17.9 to 18.9 s after it, and every process had exited on SIGTERM (none logged as "still running");
-the menu's log-out with Writer open: down 2 s, VM off 6.6 to 7.0 s. Before the stop sequence existed
+Element and Nextcloud open, `systemctl stop`: the session was down 11 to 14 s after the request, the VM
+off 17.5 to 21.1 s after it (6 runs), and every process had exited on SIGTERM (none logged as "still running");
+the menu's log-out with Writer open: down 2 s, VM off 6.6 to 7.9 s. Before the stop sequence existed
 (`KillMode=mixed` alone) Firefox and Element got only SIGKILL.
 
 #### Unsaved work
@@ -520,9 +520,10 @@ text is recovered, not saved: the user must save it.
 | `desktop-office` | the P3 checks, Element without the keyring dialog, stop sequence timing | see the pull request |
 
 `kyber_probe.py` is a headless client for Kyber's WebSocket transport (login, control plane, `start_session`,
-`/websocket/video` and `/audio`). What it showed, 12 s: 632 video messages, 548 KB (365 kbit/s on a nearly
-still screen), H.264 in Annex B with SPS, PPS and IDR units; 529 audio messages (Opus; silence, 5 kbit/s);
-the agent answered `attached: true` while it was connected and `attached: false` after it logged out.
+`/websocket/video` and `/audio`). What it showed in 12 s, with a window being dragged over the screen: 628
+video messages, 1.1 MB (744 kbit/s), the first after 0.7 s, H.264 in Annex B with SPS, PPS and IDR units;
+505 audio messages (Opus; silence); the agent answered `attached: true` while it was connected and
+`attached: false` after it logged out.
 
 `browser-office`: Chromium 158 headless on a second VM opens `https://<desktop>:8443/webclient/#kyber=<token>`
 (the portal's hand-off). It loads Kyber's wasm (built with Binaryen 133's `wasm-opt`: the module compiles and
@@ -619,14 +620,14 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 
 | | |
 |---|---|
-| Image (`desktop-office-vm.qcow2`, zstd) | @@QCOW2@@ (2.32 GiB, 2,493,513,728 bytes, before Kyber) |
-| Closure of the system (`nix path-info -S`) | @@CLOSURE@@ (6.3 GiB at P3, 964 store paths) |
-| Idle memory, panel, Nextcloud and Kyber with no client, after 60 s | 577 MiB used of 5923 MiB (`free -m`); P3, without Kyber: 500 to 571 MiB |
+| Image (`desktop-office-vm.qcow2`, zstd) | 2.40 GiB (2,576,785,920 bytes); 2.32 GiB (2,493,513,728 bytes) before Kyber |
+| Closure of the system (`nix path-info -S`) | 6.5 GiB, 988 store paths (6.3 GiB, 964 at P3). New: Kyber's four packages, PulseAudio, gnome-keyring with gcr, SDL2 with libinput, libevdev and libwacom, xprintidle, lua, libedit, libasyncns and the session's scripts |
+| Idle memory, panel, Nextcloud and Kyber with no client, after 60 s | 568 to 577 MiB used of 5923 MiB (`free -m`, 4 runs); P3, without Kyber: 500 to 571 MiB |
 | Idle CPU with no client, 60 s (clock ticks) | `kycontroller` 3.0 % of one CPU, `kyavserver` 0.1 %, PulseAudio 0.1 %, Xorg 0.2 % |
 | With one client, WebSocket probe | 593 MiB used |
 | With one browser client (1080p, x264, the stream's default 20 Mbit/s) | 689 MiB used; the encoder process (`kyavserver`'s second process) 144 to 150 % of one CPU, still or with a window dragged over the screen (Xorg 13 %, `kycontroller` 14 to 27 %, PulseAudio 2 to 3 %) |
-| Stream of the probe, one window dragged, 12 s | H.264, 365 kbit/s on a nearly still screen |
-| Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 15 s). To the panel in the P3 test: 53 s |
+| Stream of the probe, a window dragged over the screen, 12 s | H.264, 744 kbit/s (365 kbit/s in an earlier run with only the pointer moving) |
+| Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 14 to 16 s). To the panel in the P3 test: 53 s |
 | Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 11.7 to 26 s in 5 of 8 runs, none within 50 to 120 s in the other 3 (see "Known limits") |
 
 The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB.
