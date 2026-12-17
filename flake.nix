@@ -23,6 +23,9 @@
         appliance = import ./modules/appliance.nix;
         session = import ./modules/session;
         image-incus-vm = import ./modules/image/incus-vm.nix;
+        desktop-xfce = import ./modules/desktop/xfce.nix;
+        device-laptop = import ./modules/device/laptop.nix;
+        apps-office = import ./modules/apps/office.nix;
       };
 
       nixosConfigurations = {
@@ -36,6 +39,19 @@
           ];
         };
 
+        office = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = with self.nixosModules; [
+            appliance
+            session
+            image-incus-vm
+            desktop-xfce
+            device-laptop
+            apps-office
+            ./profiles/office.nix
+          ];
+        };
+
         nix-builder = lib.nixosSystem {
           system = "x86_64-linux";
           modules = [ ./profiles/nix-builder.nix ];
@@ -43,6 +59,7 @@
       };
 
       packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
+      packages.x86_64-linux.desktop-office-vm = self.nixosConfigurations.office.config.system.build.incusVmImage;
 
       checks = lib.genAttrs systems (
         system:
@@ -78,6 +95,7 @@
         // lib.optionalAttrs (system == "x86_64-linux") {
           spike-contract = import ./checks/contract.nix { inherit self pkgs; };
         }
+        // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
       );
     };
 }

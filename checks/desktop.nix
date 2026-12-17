@@ -1,0 +1,299 @@
+# The office desktop (P3): boots profiles/office.nix with a valid settings disc and a home disk the
+# way contract.nix's main node does, and drives the Xfce session on the dummy X display.
+# Also: the closure policy over the image's toplevel.
+{ self, pkgs }:
+
+let
+  inherit (import ./fixtures.nix { inherit pkgs; }) seed;
+  office = self.nixosConfigurations.office;
+  policy = office.config.windbreak.policy;
+  closure = pkgs.closureInfo { rootPaths = [ office.config.system.build.toplevel ]; };
+
+  # A sparse 2 GiB home: LibreOffice's and Firefox's profiles do not fit the contract test's 16 MiB.
+  home = pkgs.runCommand "windbreak-office-empty-home" { } ''
+    truncate -s 2G $out
+  '';
+
+  # A tiny PDF for Evince. Its cross-reference table is deliberately absent: poppler rebuilds it.
+  pdf = pkgs.writeText "windbreak-test.pdf" ''
+    %PDF-1.4
+    1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+    3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+    4 0 obj << /Length 44 >> stream
+    BT /F1 24 Tf 20 100 Td (windbreak pdf) Tj ET
+    endstream endobj
+    5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+    trailer << /Root 1 0 R /Size 6 >>
+    %%EOF
+  '';
+
+  # What an old home may hold: a panel layout of its own.
+  staleLayout = pkgs.writeText "stale-panel.xml" ''
+    <channel name="xfce4-panel" version="1.0"><property name="panels" type="array"><value type="int" value="9"/></property></channel>
+  '';
+
+  # Terminal emulators: none may be in the image's closure, by package or by program name.
+  terminals = [
+    "xfce4-terminal"
+    "xterm"
+    "konsole"
+    "gnome-terminal"
+    "alacritty"
+    "kitty"
+    "foot"
+    "lxterminal"
+    "qterminal"
+    "mate-terminal"
+    "rxvt"
+    "urxvt"
+    "st"
+    "wezterm"
+  ];
+
+  closureCheck = pkgs.runCommand "windbreak-office-closure-policy" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    python3 - ${closure}/store-paths <<'PY'
+    import os, sys
+    denied = ${builtins.toJSON policy.deniedExecutables}
+    allowed = ${builtins.toJSON policy.allowedExecutables}
+    terminals = ${builtins.toJSON terminals}
+    paths = open(sys.argv[1]).read().split()
+    hits, terminal_hits = [], []
+    for path in paths:
+        package = path.split("-", 1)[1]
+        for directory in ("bin", "sbin"):
+            full = os.path.join(path, directory)
+            if os.path.isdir(full):
+                for name in os.listdir(full):
+                    if name in denied and name not in allowed:
+                        hits.append((name, package))
+                    if name in terminals:
+                        terminal_hits.append((name, package))
+        if any(package == t or package.startswith(t + "-") for t in terminals):
+            terminal_hits.append(("package", package))
+    print(f"closure: {len(paths)} store paths")
+    print("denied executables not allowed:", hits or "none")
+    print("terminal emulators:", terminal_hits or "none")
+    if hits or terminal_hits:
+        sys.exit(1)
+    PY
+    touch $out
+  '';
+
+  test = pkgs.testers.nixosTest {
+    name = "windbreak-office-desktop";
+
+    nodes.office = {
+      imports = with self.nixosModules; [
+        appliance
+        session
+        image-incus-vm
+        desktop-xfce
+        device-laptop
+        apps-office
+        ../profiles/office.nix
+      ];
+      virtualisation.graphics = false;
+      virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
+      virtualisation.memorySize = 6144;
+      virtualisation.cores = 4;
+      virtualisation.qemu.options = [
+        "-device virtio-scsi-pci,id=scsi0"
+        "-drive file=${home},if=none,id=home,format=raw,snapshot=on"
+        "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
+        "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+        "-device scsi-cd,drive=seed,bus=scsi0.0"
+      ];
+      # Test tools only; none of them is in the image.
+      environment.systemPackages = with pkgs; [
+        xdotool
+        wmctrl
+        xwd
+        xdpyinfo
+        xwininfo
+        (writeShellScriptBin "as-desktop" ''
+          # Run a command as uid 1000 inside the desktop session's environment.
+          set -a
+          . /run/windbreak-desktop/session.env
+          set +a
+          HOME=/home/user
+          exec ${pkgs.util-linux}/bin/runuser -u lab-admin -- "$@"
+        '')
+      ];
+    };
+
+    testScript = ''
+      import re
+      import subprocess
+      import time
+      from datetime import timedelta
+
+      out = os.environ["out"]
+      t_start = time.monotonic()
+
+
+      def as_desktop(command, **kwargs):
+          return office.succeed(f"as-desktop {command}", **kwargs)
+
+
+      def screenshot(name):
+          office.succeed(f"as-desktop xwd -root -silent -out /run/windbreak-desktop/{name}.xwd")
+          office.copy_from_vm(f"/run/windbreak-desktop/{name}.xwd", "")
+          subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.xwd", f"{out}/{name}.png"], check=True)
+          os.remove(f"{out}/{name}.xwd")
+
+
+      office.start()
+      office.wait_for_unit("windbreak-seed.service")
+      office.wait_for_unit("windbreak-home.service")
+      office.wait_for_unit("windbreak-desktop.service")
+      office.wait_until_succeeds("test -s /run/windbreak-desktop/session.env", timeout=timedelta(seconds=120))
+      office.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
+      print(f"TIME boot to panel: {time.monotonic() - t_start:.1f} s")
+      office.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+      office.wait_until_succeeds("test $(pgrep -u 1000 -c xfdesktop) -ge 1", timeout=timedelta(seconds=60))
+      print(f"TIME boot to complete session: {time.monotonic() - t_start:.1f} s")
+
+      # --- The session runs as uid 1000 on the dummy display, no display manager or login screen
+      office.succeed("test $(ps -o uid= -p $(pgrep -x Xorg) | tr -d ' ') = 1000")
+      office.succeed("grep -q 'dummy' /run/windbreak-desktop/xorg.log")
+      office.succeed("as-desktop xdpyinfo | grep -q 'dimensions: *1920x1080'")
+      office.fail("systemctl list-units --no-legend | grep -Ei 'display-manager|lightdm|gdm|sddm|greetd'")
+      office.succeed("test $(pgrep -u 1000 -c xfce4-session) = 1")
+      office.succeed("as-desktop xfconf-query -c xsettings -p /Xft/DPI | grep -qx 96")
+
+      # --- Panel layout: the panel's own configuration, as the running panel applied it
+      def xfconf(channel, prop):
+          return as_desktop(f"xfconf-query -c {channel} -p {prop}").strip()
+
+      ids = [int(line) for line in xfconf("xfce4-panel", "/panels/panel-1/plugin-ids").splitlines() if line.strip().lstrip("-").isdigit()]
+      kinds = [xfconf("xfce4-panel", f"/plugins/plugin-{i}") for i in ids]
+      launchers = [
+          xfconf("xfce4-panel", f"/plugins/plugin-{i}/items").splitlines()[-1].strip()
+          for i, kind in zip(ids, kinds)
+          if kind == "launcher"
+      ]
+      print("PANEL plugins:", list(zip(ids, kinds)))
+      print("PANEL launchers:", launchers)
+      expected = [
+          "thunar.desktop",
+          "firefox-esr.desktop",
+          "element-desktop.desktop",
+          "com.nextcloud.desktopclient.nextcloud.desktop",
+          "vlc.desktop",
+      ]
+      assert launchers == expected, launchers
+      assert kinds == ["whiskermenu", "separator"] + ["launcher"] * 5 + ["separator", "tasklist", "systray", "clock"], kinds
+      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
+      assert xfconf("xfce4-panel", "/panels/panel-1/position") == "p=8;x=0;y=0"
+      office.succeed("as-desktop xfconf-query -c xfwm4 -p /general/use_compositing | grep -qx false")
+      # The panel is a real 32 px dock window along the bottom edge.
+      office.succeed("as-desktop xwininfo -root -children | grep -i xfce4-panel | grep -q '1920x32+0+1048'")
+
+      # --- Applications: desktop files, programs and default handlers
+      for desktop_id in expected + ["writer.desktop", "calc.desktop", "impress.desktop", "org.gnome.Evince.desktop"]:
+          path = f"/run/current-system/sw/share/applications/{desktop_id}"
+          office.succeed(f"test -e {path}")
+          exec_line = office.succeed(f"grep -m1 '^Exec=' {path}").strip()[5:].split()[0]
+          office.succeed(f"as-desktop bash -c 'command -v {exec_line}'")
+      handlers = {
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "writer.desktop",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "calc.desktop",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation": "impress.desktop",
+          "application/pdf": "org.gnome.Evince.desktop",
+          "x-scheme-handler/http": "firefox-esr.desktop",
+          "x-scheme-handler/https": "firefox-esr.desktop",
+          "inode/directory": "thunar.desktop",
+      }
+      for mime, wanted in handlers.items():
+          got = as_desktop(f"xdg-mime query default {mime}").strip()
+          assert got == wanted, (mime, got, wanted)
+      # Firefox: policies in place, no telemetry, no updates.
+      office.succeed("grep -q DisableTelemetry /etc/firefox/policies/policies.json || grep -rq DisableTelemetry /run/current-system/sw/lib/firefox*")
+
+      # --- Lockdown: refused through xfconf-query, as uid 1000
+      for channel, prop, args in [
+          ("xfce4-panel", "/panels/panel-1/size", "-s 48"),
+          ("xfce4-panel", "/plugins/plugin-1/show-command-logout", "-s true"),
+          ("xfce4-panel", "/panels/panel-1/new-property", "-n -t int -s 1"),
+          ("xfwm4", "/general/use_compositing", "-s true"),
+          ("xsettings", "/Xft/DPI", "-s 200"),
+          ("xfce4-session", "/general/SaveOnExit", "-s true"),
+      ]:
+          result = office.execute(f"as-desktop xfconf-query -c {channel} -p {prop} {args} 2>&1")
+          print("LOCKED", channel, prop, result)
+          assert result[0] != 0, (channel, prop, result)
+      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
+      assert xfconf("xfce4-panel", "/plugins/plugin-1/show-command-logout") == "false"
+      # An unlocked channel still takes writes, so the refusals above are the lock and not a dead daemon.
+      office.succeed("as-desktop xfconf-query -c thunar -p /misc-full-path-in-title -n -t bool -s true")
+      # A stale home cannot keep an old layout: plant one, restart the daemon so it rereads the files.
+      office.succeed("as-desktop bash -c 'mkdir -p ~/.config/xfce4/xfconf/xfce-perchannel-xml && cp ${staleLayout} ~/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'")
+      office.succeed("pkill -u 1000 -x xfconfd; sleep 1")
+      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
+      assert xfconf("xfce4-panel", "/panels").splitlines()[-1].strip() == "1"
+
+      # --- No screen locker, screensaver or power manager; the display never blanks
+      processes = office.succeed("ps -eo comm=")
+      for name in ["xfce4-screensaver", "xscreensaver", "light-locker", "xss-lock", "xfce4-power-man", "upowerd", "gnome-screensav", "xflock4", "xfce4-terminal", "xterm"]:
+          assert name not in processes.split(), name
+      for program in ["xfce4-screensaver", "xflock4", "xfce4-power-manager", "xfce4-terminal", "xterm", "xscreensaver"]:
+          office.fail(f"as-desktop bash -c 'command -v {program}'")
+      xset = as_desktop("xset q")
+      print(xset)
+      assert "DPMS is Disabled" in xset, xset
+      assert re.search(r"timeout:\s+0\s", xset), xset
+      assert re.search(r"prefer blanking:\s+no", xset), xset
+      # The Start menu has no log-out, lock, switch-user or power buttons; the kiosk file refuses the rest.
+      office.fail("as-desktop xfce4-session-logout --halt --fast")
+      office.fail("as-desktop xfce4-session-logout --suspend")
+      office.fail("as-desktop xfce4-session-logout --switch-user")
+      office.succeed("test $(pgrep -u 1000 -c xfce4-session) = 1")
+
+      # --- Closure: no terminal emulator in the image
+      store_names = [path.split("-", 1)[1] for path in open("${closure}/store-paths").read().split()]
+      for name in ${builtins.toJSON terminals}:
+          assert not any(entry == name or entry.startswith(name + "-") for entry in store_names), name
+
+      # --- Notifications through xfce4-notifyd (the session-end warning uses notify-send)
+      as_desktop("notify-send -u critical 'This desktop closes in 10 minutes' 'Save your work now.'")
+      office.wait_until_succeeds("pgrep -u 1000 -x xfce4-notifyd", timeout=timedelta(seconds=30))
+      office.succeed("as-desktop busctl --user list | grep -q org.freedesktop.Notifications")
+
+      # --- Idle: after 60 s, the figures a session costs before any application starts
+      time.sleep(60)
+      print("IDLE free -m\n" + office.succeed("free -m"))
+      print("IDLE loadavg " + office.succeed("cat /proc/loadavg"))
+      print("IDLE vmstat\n" + office.succeed("vmstat 5 3"))
+      print("IDLE processes\n" + office.succeed("ps -eo rss,comm --sort=-rss | head -15"))
+      screenshot("desktop-idle")
+
+      # --- Applications start and show a window
+      office.execute("as-desktop bash -c 'libreoffice --writer >/tmp/writer.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=240))
+      office.execute("as-desktop bash -c 'firefox-esr about:blank >/tmp/firefox.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'firefox'", timeout=timedelta(seconds=240))
+      office.execute("as-desktop bash -c 'evince ${pdf} >/tmp/evince.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=240))
+      office.execute("as-desktop bash -c 'element-desktop >/tmp/element.log 2>&1 &'")
+      office.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'element'", timeout=timedelta(seconds=240))
+      # Element keeps its sandbox: no --no-sandbox on any Electron process.
+      office.fail("pgrep -af -- '--no-sandbox'")
+      time.sleep(10)
+      print("APPS free -m\n" + office.succeed("free -m"))
+      print("APPS windows\n" + as_desktop("wmctrl -lx"))
+      screenshot("desktop-apps")
+
+      # --- A clean end: Xfce logs out without a prompt, the unit succeeds, the VM powers off
+      office.succeed("as-desktop ${office.config.windbreak.desktop.logoutCommand}")
+      office.wait_for_shutdown(timeout=timedelta(seconds=90))
+      print(f"TIME total: {time.monotonic() - t_start:.1f} s")
+    '';
+  };
+in
+{
+  desktop-office = test;
+  desktop-office-closure = closureCheck;
+}
