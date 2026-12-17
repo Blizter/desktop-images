@@ -222,6 +222,105 @@ checks on a hosted runner; build, `nixosTest`, real-qcow2 boot, and closure/SBOM
 self-hosted `nix` builder; publish release/OCI assets only from `main`; and reproduce Kyber builds
 weekly. The existing images workflow stays unchanged.
 
+## NixOS office desktop (Xfce, laptop class)
+
+`profiles/office.nix` composes the session contract, `modules/desktop/xfce.nix`,
+`modules/device/laptop.nix` and `modules/apps/office.nix`. Outputs: `nixosConfigurations.office`,
+`packages.x86_64-linux.desktop-office-vm` (the Incus artefact), and the checks
+`desktop-office` (a three-VM `nixosTest`, KVM) and `desktop-office-closure` (the closure policy).
+
+- **Desktop:** Xfce 4.20 on Xorg's dummy driver at the device class's size (laptop: 1920x1080,
+  `Xft.dpi` 96, 32 px panel), software rendering (llvmpipe), no display manager, no login screen,
+  xfwm4 with its compositor off. One entry point, `windbreak-desktop-session`
+  (`config.windbreak.desktop.sessionCommand`), starts X, a session bus and `xfce4-session` as uid 1000
+  and returns when the session ends. `windbreak-desktop-logout` (`logoutCommand`) asks Xfce to log
+  out. Until P2 replaces the W0 placeholder, the module points the `windbreak-desktop` unit at the
+  entry point (`RuntimeDirectory=windbreak-desktop`; `session.env` there holds `DISPLAY` and the
+  bus address for programs started beside the session).
+- **Panel:** Start (Whisker) menu, the launchers in this order: Thunar, Firefox, Element,
+  Nextcloud, VLC; then task list, tray, clock. Applications: LibreOffice (Writer, Calc, Impress),
+  Firefox ESR (policies of the Debian image), Element (its config, **with** the Electron sandbox, no
+  `--no-sandbox`), Nextcloud client (autostart), VLC, Evince (default for PDF), Mousepad, Ristretto.
+  Default handlers for docx/xlsx/pptx, pdf, http(s) and directories are in the test.
+- **Lockdown:** every channel the layout depends on is locked in xfconf's system layer
+  (`unlocked="root"`, so the daemon refuses writes and ignores the home's copy), and the session
+  deletes the home's copies at each start. The shortcut channel holds only `Super+E` and the window
+  manager's own keys. No terminal emulator, run dialog (appfinder), screen locker, screensaver, power
+  manager, suspend or switch user; the Start menu has no search actions and shows only "Log Out". A
+  kiosk file refuses shutdown, restart, suspend and hibernate. The display never blanks
+  (`xset q`: timeout 0, no blanking; the dummy driver has no DPMS extension).
+- **Ending a session is allowed, by design.** A user who logs out (Start menu, or
+  `xfce4-session-logout --logout --fast`) ends their own session. A refused shutdown
+  (`--halt`, D-Bus `Shutdown`) falls back to the same log-out. The desktop unit then exits and the VM
+  powers off, as the contract says; the operator ends the Session. Measured in the test: 6.6 to 8.3 s
+  from the request to power-off (`--logout`), 6.6 to 16 s (`--halt`), 7 to 23 s (`systemctl stop` of
+  the desktop unit, which logs out through `windbreak-desktop-logout`). Unsaved documents: Xfce does
+  not prompt and does not save. In the test Writer held typed, unsaved text ("Unsaved text", modified
+  marker set); after the log-out request no dialog stopped the shutdown and the VM powered off in the
+  times above, so the text is lost (whether LibreOffice left a recovery copy in the home was not
+  checked). The 10 and 1 minute warnings (`notify-send` through xfce4-notifyd) are the user's
+  chance to save.
+
+### Hooks left for the next packages
+
+`windbreak.desktop.hooks.keyring` (P2: runs after the bus is up, before Xfce), `hooks.sessionEnd`
+(P2: the end-of-session warnings), Kyber streaming, PulseAudio's null sink, the clipboard policy and
+the infrastructure DesktopProfile. Element shows its "No encryption support" dialog until the keyring
+exists (P2); that dialog is the window the test accepts.
+
+### Known limits
+
+- **A user can bind a key to a command (xfconf 4.20).** xfconf locks the properties a system file
+  defines, not new ones. The test creates `/commands/custom/<Super>t` as uid 1000 through the
+  session bus, presses the key, and the command runs (`KNOWN-LIMIT` lines in the log). Accepted: the
+  command has to exist in the image, as the user, in their own VM; the closure has no terminal, no
+  compiler and no network client (the closure check lists none), and the fence is at the network.
+  `xfsettingsd` has no switch to turn its shortcut handling off, and no stock setting stops new
+  properties. What would close it: an upstream xfconf that refuses new properties in a locked channel,
+  or this patch to `xfconfd/xfconf-backend-perchannel-xml.c`, in the `else` branch of the property
+  setter that creates a new property (not carried in this tree: another upstream patch per Xfce
+  update, and applied to every channel it broke Xfce's own start-up):
+
+  ```c
+  } else if (channel->locked) {
+      g_set_error(error, XFCONF_ERROR, XFCONF_ERROR_PERMISSION_DENIED,
+                  _("Permission denied while modifying property \"%s\" on channel \"%s\""),
+                  property, channel_name);
+      return FALSE;
+  } else {
+  ```
+
+  If a later xfconf refuses new shortcuts, `checks/desktop.nix` fails at the `KNOWN-LIMIT`
+  assertions: change them and this section together.
+- Stray `xfce4-panel` properties (a plugin, a second panel) can also be created and do nothing: the
+  panel's plugin list is a locked property. The test compares the panel before and after.
+- Other ways to run a program of the image remain: Thunar's "Open With" and "Configure custom
+  actions", a LibreOffice macro, Firefox helper applications. The programs reachable are those of the
+  closure (`/run/current-system/sw/bin`: 819 entries, interpreters `sh` and `bash`). The control is
+  the network fence and the closure policy, not the menus.
+- A new LibreOffice profile shows a modal "Welcome to LibreOffice!" dialog (its video area is black
+  under software rendering); the registry keys tried do not suppress it.
+- `nextcloud-client` 35.0.3 does not compile in the flake's nixpkgs pin (Qt 6.12, missing
+  `<QFileInfo>`); `modules/apps/office.nix` adds the include. Remove that when nixpkgs builds it.
+- Evince kept a store reference to `appstream` and through it to ImageMagick's `curl`; the module
+  removes the reference (nothing uses it), so the closure has no `curl`.
+- Firefox and the other applications were tested only as far as "starts and shows a window".
+
+### Measurements (builder VM, `nix-builder`, shared; commit of the test run in the PR)
+
+| | |
+|---|---|
+| Image (`desktop-office-vm.qcow2`, zstd) | 2.45 GiB (2,628,386,816 bytes) |
+| Closure of the system (`nix path-info -S`, 1058 paths) | 6.7 GiB (uncompressed NAR) |
+| Idle memory after 60 s, panel and Nextcloud only | 500 to 566 MiB used of 5923 MiB (`free -m`); `top`: every process at 0 %; vmstat 98 % idle; load average 0.4 to 1.0 in the runs |
+| With Writer, Firefox, Evince and Element open | 1254 MiB used |
+| Boot to the panel (test VM, 4 vCPU, KVM, shared builder) | 52 to 102 s; to a complete session 58 to 104 s |
+| Closure policy (`desktop-office-closure`) | none of the denied executables, no terminal emulator |
+
+The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB. Two
+surprises: `mate-panel` comes in through xfce4-settings, and KDE's `kio` through the Nextcloud client.
+The qcow2 is above 2 GiB (2.45), the limit the design assumes for release assets (risk 8 there).
+
 ## Licence
 
 AGPL-3.0, the whole repository ([LICENSE](LICENSE)), the same as Kyber.
