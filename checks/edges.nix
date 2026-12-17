@@ -105,12 +105,12 @@ let
     # service records what happened into the directory shared with the host.
     systemd.services.windbreak-test-recorder = {
       wantedBy = [ "multi-user.target" ];
-      path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils ];
+      path = [ pkgs.systemd pkgs.iproute2 pkgs.gnugrep pkgs.coreutils pkgs.nettools ];
       script = ''
-        journalctl -f -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/shared/journal &
+        journalctl -f -n all -o cat -u windbreak-desktop.service -u windbreak-dataplane-port.service >>/tmp/shared/$(hostname).journal &
         while true; do
-          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/shared/events
-          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/shared/events
+          ss -Hltn | grep -q ':8443 ' && echo LISTENING >>/tmp/shared/$(hostname).events
+          systemctl show -p InvocationID --value windbreak-desktop.service >>/tmp/shared/$(hostname).events
           sleep 0.2
         done
       '';
@@ -147,9 +147,8 @@ let
           else:
               return None, limit
           took = time.monotonic() - started
-          print(f"{machine.name}: shared_dir {machine.shared_dir}: {sorted(p.name for p in machine.shared_dir.iterdir())}; state_dir {machine.state_dir}: {sorted(p.name for p in machine.state_dir.iterdir())}")
-          events = (machine.shared_dir / "events").read_text() if (machine.shared_dir / "events").exists() else ""
-          journal = (machine.shared_dir / "journal").read_text() if (machine.shared_dir / "journal").exists() else ""
+          events = (machine.shared_dir / f"{machine.name}.events").read_text() if (machine.shared_dir / f"{machine.name}.events").exists() else ""
+          journal = (machine.shared_dir / f"{machine.name}.journal").read_text() if (machine.shared_dir / f"{machine.name}.journal").exists() else ""
           starts = {line for line in events.splitlines() if re.fullmatch(r"[0-9a-f]{32}", line)}
           return {"listened": "LISTENING" in events, "starts": starts, "journal": journal}, took
 
