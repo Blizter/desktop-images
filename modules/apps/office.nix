@@ -42,6 +42,14 @@ let
       sed -i '1i #include <QFileInfo>' src/gui/tray/asyncimageresponse.cpp
     '';
   });
+  # Evince keeps a store reference to appstream (a build-time tool) and through it to ImageMagick and
+  # its curl program. Nothing uses it at run time: drop it, so the image has no curl in its closure.
+  evince = pkgs.evince.overrideAttrs (old: {
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.removeReferencesTo ];
+    postFixup = (old.postFixup or "") + ''
+      find "$out" -type f -exec remove-references-to -t ${pkgs.appstream} '{}' +
+    '';
+  });
   libreoffice = pkgs.libreoffice;
   officeFiles = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" = "writer.desktop";
@@ -84,7 +92,7 @@ in
       "math"
       "startcenter"
       "xsltfilter"
-    ] ++ [ "${pkgs.evince}/share/applications/org.gnome.Evince-previewer.desktop" ];
+    ] ++ [ "${evince}/share/applications/org.gnome.Evince-previewer.desktop" ];
     # What today's image gets from the Nextcloud package: the client starts with the session.
     windbreak.desktop.autostart."com.nextcloud.desktopclient.nextcloud" = ''
       [Desktop Entry]
@@ -112,7 +120,7 @@ in
       element
       nextcloud
       pkgs.vlc
-      pkgs.evince
+      evince
     ];
 
     # work/firefox/policies.json, as the NixOS module's policies.
