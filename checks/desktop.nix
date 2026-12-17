@@ -125,6 +125,7 @@ let
     };
 
     testScript = ''
+      import os
       import re
       import subprocess
       import time
@@ -140,7 +141,7 @@ let
 
       def screenshot(name):
           office.succeed(f"as-desktop xwd -root -silent -out /run/windbreak-desktop/{name}.xwd")
-          office.copy_from_vm(f"/run/windbreak-desktop/{name}.xwd", "")
+          office.copy_from_machine(f"/run/windbreak-desktop/{name}.xwd", "")
           subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.xwd", f"{out}/{name}.png"], check=True)
           os.remove(f"{out}/{name}.xwd")
 
