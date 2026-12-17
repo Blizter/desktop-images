@@ -21,7 +21,10 @@
     {
       # Kyber: `pkgs.kyber` and its parts (kymedia, kynput, kyber-web), for other flakes too.
       overlays = rec {
-        kyber = final: _prev: { kyberScope = final.callPackage ./pkgs/kyber { }; };
+        kyber = final: _prev: rec {
+          kyberScope = final.callPackage ./pkgs/kyber { };
+          kyber = kyberScope.kyber;
+        };
         default = kyber;
       };
 
@@ -63,6 +66,7 @@
             kynput
             kyber-web
             kyber
+            kyber-source
             fixedOutputs
             ;
         };
@@ -100,6 +104,11 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           spike-contract = import ./checks/contract.nix { inherit self pkgs; };
+          kyber-smoke =
+            (import nixpkgs {
+              inherit system;
+              overlays = [ self.overlays.kyber ];
+            }).kyberScope.smoke;
         }
       );
     };

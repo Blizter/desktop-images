@@ -177,7 +177,8 @@ stdenv.mkDerivation {
 
     # x264's configure takes $AS (stdenv sets it to binutils' as) over nasm
     unset AS
-    export PKG_CONFIG_PATH=$out/lib/pkgconfig:$PKG_CONFIG_PATH
+    # the zlib wrap installs in lib64, as the Dockerfile's PKG_CONFIG_PATH allowed for
+    export PKG_CONFIG_PATH=$out/lib/pkgconfig:$out/lib64/pkgconfig:$PKG_CONFIG_PATH
     meson setup build --prefix=$out --libdir=lib --buildtype=release \
       --wrap-mode=forcefallback -Dbuild_server=enabled -Dbuild_client=disabled \
       || {

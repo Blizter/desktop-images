@@ -82,6 +82,8 @@ lib.makeScope newScope (
     kynput = self.callPackage ./kynput.nix { };
     kyber-web = self.callPackage ./web.nix { };
     kyber = self.callPackage ./kyber.nix { };
+    kyber-source = self.callPackage ./source.nix { };
+    smoke = self.callPackage ./smoke.nix { };
 
     # Every fixed-output download, for `nix build` to print the hash of one that moved.
     fixedOutputs = linkFarm "kyber-fixed-outputs-${version}" (
