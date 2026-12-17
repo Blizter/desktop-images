@@ -394,6 +394,7 @@ let
       office3.wait_for_unit("windbreak-desktop.service")
       office3.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
       office3.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+      office3.execute("(journalctl -u windbreak-desktop.service -f -o cat --no-pager >/dev/ttyS0 2>&1 &)")
       t_stop = time.monotonic()
       office3.execute("systemctl --no-block stop windbreak-desktop.service")
       # The unit ends successfully, and the contract powers the VM off when the desktop ends.
