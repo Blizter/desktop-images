@@ -10,7 +10,7 @@ the same four patches as `work/Dockerfile`. Every source is a fixed-output downl
 | `kymedia`, `kynput`, `kyber-web` | the parts, built separately so a change in one rebuilds only it |
 | `kyber-source` | `kyber-source-<version>.tar.zst`: the corresponding source (AGPL §6/§13) |
 | `fixedOutputs` | every fixed-output download, to print the hash of one that moved |
-| `checks.x86_64-linux.kyber-smoke` | the program, web client and `ldd` assertions |
+| `checks.x86_64-linux.kyber-smoke` | programs start; libx264 and libopus in libavcodec; the wasm validates; `kycontroller` serves `/webclient/` over https on localhost (`watchdog = false`); `ldd` finds nothing missing |
 
 For other flakes and for the session module: `overlays.kyber` adds `pkgs.kyber` (and
 `pkgs.kyberScope` with the parts).

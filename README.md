@@ -113,18 +113,19 @@ Dockerfile). VLC and libvlcjni are left out (client only), as there.
 
 | Source | Kind | Where | Pin | Fetched by |
 |---|---|---|---|---|
-| `kysdk` | git | `gitlab.com/kyber/core/kysdk.git` | `ebca32a08f64` | fetchgit |
-| `kyctl` | git | `gitlab.com/kyber/core/kyctl.git` | `92c632f9e889` | fetchgit |
-| `kymedia` | git | `gitlab.com/kyber/core/kymedia.git` | `b0efdfa251a1` | fetchgit |
-| `kymedia/subprojects/txproto` | git | `gitlab.com/kyber/deps/txproto.git` | `7f84b9e76bab` | fetchgit |
-| `kymedia/subprojects/vlc-rs` | git | `gitlab.com/kyber/deps/vlc-rs.git` | `7cbfc51313b4` | fetchgit |
-| `kymedia/subprojects/libavconv` | git | `gitlab.com/avconv/avconv.git` | `5ca80cca5057` | fetchgit |
-| `kymux` | git | `gitlab.com/kyber/core/kymux.git` | `af10dbb3ea01` | fetchgit |
-| `kynput` | git | `gitlab.com/kyber/core/kynput.git` | `729244364151` | fetchgit |
-| `kynput/external/libudev-sys` | git | `gitlab.com/kyber/deps/libudev-sys.git` | `ce4f263551bc` | fetchgit |
-| `kynput/external/rust-sdl2` | git | `gitlab.com/kyber/deps/rust-sdl2.git` | `38ad0da9ff7b` | fetchgit |
-| `kynput/external/vigem-client` | git | `gitlab.com/kyber/deps/vigem-client.git` | `874ab2aed14d` | fetchgit |
-| `kyutil` | git | `gitlab.com/kyber/core/kyutil.git` | `1ae6ee42ac1b` | fetchgit |
+| `kysdk` | git | `gitlab.com/kyber/core/kysdk.git` | `ebca32a08f64` | fetchgit, no submodules |
+| `kyctl` | git | `gitlab.com/kyber/core/kyctl.git` | `92c632f9e889` | fetchgit, no submodules |
+| `kymedia` | git | `gitlab.com/kyber/core/kymedia.git` | `b0efdfa251a1` | fetchgit, no submodules |
+| `kymedia/subprojects/txproto` | git | `gitlab.com/kyber/deps/txproto.git` | `7f84b9e76bab` | fetchgit, no submodules |
+| `kymedia/subprojects/vlc-rs` | git | `gitlab.com/kyber/deps/vlc-rs.git` | `7cbfc51313b4` | fetchgit, no submodules |
+| `kymedia/subprojects/libavconv` | git | `gitlab.com/avconv/avconv.git` | `5ca80cca5057` | fetchgit, no submodules |
+| `kymux` | git | `gitlab.com/kyber/core/kymux.git` | `af10dbb3ea01` | fetchgit, no submodules |
+| `kynput` | git | `gitlab.com/kyber/core/kynput.git` | `729244364151` | fetchgit, no submodules |
+| `kynput/external/libudev-sys` | git | `gitlab.com/kyber/deps/libudev-sys.git` | `ce4f263551bc` | fetchgit, no submodules |
+| `kynput/external/rust-sdl2` | git | `gitlab.com/kyber/deps/rust-sdl2.git` | `38ad0da9ff7b` | fetchgit, no submodules |
+| `kynput/external/rust-sdl2/sdl2-sys/SDL` | git | `github.com/libsdl-org/SDL` | `a1e992b110b9` | fetchgit, no submodules |
+| `kynput/external/vigem-client` | git | `gitlab.com/kyber/deps/vigem-client.git` | `874ab2aed14d` | fetchgit, no submodules |
+| `kyutil` | git | `gitlab.com/kyber/core/kyutil.git` | `1ae6ee42ac1b` | fetchgit, no submodules |
 | `kyber-web` | git | `gitlab.com/kyber/apps/kyber-web.git` | `02b32fa0c748` | fetchgit. Its `kysdk` submodule is the `kysdk` tree above (same commit) |
 | meson wrap `nv-codec-headers` | git | `github.com/FFmpeg/nv-codec-headers.git` | `1889e62e2d35` (tag n12.1.14.0) | fetchgit, put in `subprojects/nv-codec-headers` |
 | meson wrap `x264` | git | `code.videolan.org/videolan/x264.git` | `a8b68ebfaa68` | fetchgit, put in `subprojects/x264` |
@@ -142,26 +143,14 @@ Dockerfile). VLC and libvlcjni are left out (client only), as there.
 | meson wrap `vulkan-loader` | archive | `github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/v1.4.313.tar.gz` | sha256 `0c2436993597` | fetchurl into `subprojects/packagecache`, with the wrap's own hash |
 | meson wrap `zlib` | archive | `zlib.net/fossils/zlib-1.3.2.tar.gz` | sha256 `bb329a0a2cd0` | fetchurl into `subprojects/packagecache`, with the wrap's own hash |
 | meson wrap `ogg`, `samplerate` | | | | not fetched: client only (`-Dbuild_client=disabled`). With the 15 above, the 17 wraps |
+| `vlc`, `libvlcjni` | | | | left out, as in the Dockerfile: empty directories in `kyber-src` |
 | SDL2 2.32.8 | archive | `github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.8.tar.gz` | sha256 `dd35e05644ae` | fetchurl |
 | chart.js 4.5.1 | file | `cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js` | sha256 `48444a82d4ed` | fetchurl |
-
-Cargo vendoring (`rustPlatform.fetchCargoVendor`, one fixed-output derivation per lock file; the
-git crate `kywasmtime` is inside it) and the pnpm store (`fetchPnpmDeps`):
-
-| Lock | Crates | Hash in `sources.json` |
-|---|---|---|
-| `kymedia/Cargo.lock` | 189 entries, one git crate (`kywasmtime` tag 0.1) | `vendorHashes.kymedia` |
-| `kynput/Cargo.lock` | 257 entries, no git crate | `vendorHashes.kynput` |
-| `kyctl/Cargo.lock` | 578 entries, one git crate | `vendorHashes.kyctl` |
-| `kyber-web/Cargo.lock` | 351 entries, one git crate | `vendorHashes.web` |
-| `kyber-web/pnpm-lock.yaml` | 3 packages (`@openid/appauth`, `esbuild`, `valibot`) | `vendorHashes.pnpm` |
-
-SDL2 2.32.8 (the archive and hash of kynput's `contrib/build-linux.sh`) is in `sources.json` too.
 
 #### Deviations from `work/Dockerfile`
 
 1. **Toolchain versions**: see the table above. Nothing needed a pinned older version.
-2. **Layout**: libraries in `lib/` (the Dockerfile's Debian had `lib/x86_64-linux-gnu`). The zlib
+2. **Layout**: libraries in `lib/` (CMake files and `.la` files dropped; `liblua.so` stays, libtxproto links it) (the Dockerfile's Debian had `lib/x86_64-linux-gnu`). The zlib
    wrap installs in `lib64`: it is merged into `lib`, and `PKG_CONFIG_PATH` names both while meson
    runs (the Dockerfile's did too). Headers, pkg-config files, static libraries, docs and Vulkan's
    registry scripts are removed after the build, like the Dockerfile's last `rm`.
@@ -175,7 +164,9 @@ SDL2 2.32.8 (the archive and hash of kynput's `contrib/build-linux.sh`) is in `s
    prefers to nasm), nixpkgs' `lua` for `luac` (Debian's `lua5.4` package provided it; the lua wrap
    builds its own only when none is on `PATH`, and that one does not link), jinja2 and mako on
    meson's `PYTHONPATH` for libplacebo's generators, system zlib for the `-lz` in FFmpeg's `.pc` files.
-6. **kynput**: the examples (`--examples`) are not built. SDL2 is the Dockerfile's, built by
+6. **kynput**: the examples (`--examples`) are not built, and its headers, `.pc` file and
+   `libkynput.a` are dropped (nothing builds against them: kycontroller compiles kynput's crates
+   from source). SDL2 is the Dockerfile's, built by
    `sdl2.nix` with its plain `./configure`. nixpkgs' `SDL2` is `sdl2-compat` over SDL3 and brought
    PipeWire, GTK 4 and GStreamer into the closure (1.1 GiB against 339 MiB now).
 7. **Version string**: with no git history in the sandbox, `VERGEN_GIT_DESCRIBE=0.29.0` is set
@@ -188,9 +179,21 @@ SDL2 2.32.8 (the archive and hash of kynput's `contrib/build-linux.sh`) is in `s
     `libexec/`, so its default TLS pair, which it looks for next to itself, does not exist: set
     `tls_cert` and `tls_key`, as `start-desktop` does). `kyavserver` and `kynputserver` are
     symlinks into their derivations. Their rpaths point at their own stores.
-11. **Web client path**: `share/kyber/webclient` instead of `/opt/kyber/webclient`.
+11. **Web client path**: `share/kyber/webclient` instead of `/opt/kyber/webclient`, with a
+    symlink `$out/webclient` where kycontroller looks when its configuration names none. The session
+    module must still pass `tls_cert` and `tls_key`.
 12. **No ccache**: the Dockerfile's cache mounts have no equivalent in a derivation.
-13. **Stages**: the Dockerfile's `kyber` stage copies kymedia's and kynput's installs to link
+13. **Sources**: nixpkgs' `fetchgit` fetches submodules by default, which here would pull VLC and
+    libvlcjni; every fetch sets `fetchSubmodules = false` and each submodule (also rust-sdl2's
+    nested `sdl2-sys/SDL`) is its own pinned entry, assembled by `kyber-src` (14 MiB). Upstream's
+    `vlc` and `libvlcjni` stay empty, as in the Dockerfile. `kyber-web` reuses the `kyber-src`
+    tree for its `kysdk` instead of fetching it again.
+14. **Reproducibility fix**: `keycode_macro` (a proc macro under `keycode`) writes its tables in
+    `HashSet` order, random per process; its `generate.rs` is patched in the vendored copy to sort by
+    variant name. Without it `libkynput.so` and the wasm differed on every build.
+15. **License**: `kymedia` is `agpl3Plus` and `gpl2Plus` (FFmpeg is configured `--enable-gpl`
+    with x264).
+16. **Stages**: the Dockerfile's `kyber` stage copies kymedia's and kynput's installs to link
     kycontroller against them. `kycontroller` links neither (it needs only their crates from the
     source tree), so `kyber` builds from `kyber-src` alone and only assembles the other three.
 
@@ -205,13 +208,19 @@ SDL2 2.32.8 (the archive and hash of kynput's `contrib/build-linux.sh`) is in `s
 - **The cargo and pnpm hashes depend on nixpkgs' fetchers**, not only on the lock files: a nixpkgs
   bump that changes `fetchCargoVendor`'s layout, or `pnpm_10`'s store format (`fetcherVersion`),
   changes them. `nix build .#fixedOutputs` says which.
-- **Git hashes are fetchgit's.** `nix-prefetch-git` gives other hashes for repositories with
-  submodules (kysdk, kymedia, kynput, kyber-web, rust-sdl2), so `update.sh` runs `fetchgit` from the
-  pinned nixpkgs to get them.
-- **Not verified**: a reproducible rebuild (`nix build --rebuild` was not run); the web client in
+- **Git hashes are fetchgit's.** `update.sh` gets them by running `fetchgit` from the pinned nixpkgs
+  with `fetchSubmodules = false`, the code the build runs. (`nix-prefetch-git` agrees now; the first
+  mismatch was fetchgit's default `fetchSubmodules = true`.)
+- **Reproducibility** (`nix build --rebuild`, on the builder): all five derivations (`sdl2`, `kymedia`, `kynput`, `kyber-web`, `kyber`) rebuild bit for bit,
+  after the `keycode_macro` fix (deviation 14). Before it, `kynput` and `kyber-web` did not: the
+  generated key tables came out in a different order, so `libkynput.so` and the wasm differed in
+  code and in function numbering. The `kyber-source` tarball and the smoke check were not
+  rebuilt. `reproduce` can be switched on for these derivations.
+- **Not verified**: the web client in
   a browser, with Binaryen 133's `wasm-opt` instead of 116 (the module has the wasm magic number and
-  all files are there; nothing loaded it); `kycontroller` serving the page, which needs `kyavserver`
-  to start, which needs an X server and PulseAudio (the session's job: W1 P3); the Vulkan
+  all files are there; nothing loaded it); `kycontroller` serving the page together with a running `kyavserver` (the smoke check serves
+  it with `watchdog = false`, which turns audio and video off; `kyavserver` needs an X server and
+  PulseAudio: the session's job, W1 P3); the Vulkan
   watermark and every GPU encoder, none used by the session (software x264, `xcb` grab).
 
 #### Build times and size
@@ -226,17 +235,17 @@ read them as upper bounds. Docker's cold build was 14 min 39 s on 24 cores.
 | `sdl2` / `kynput` / `kyber-web` / `kyber` (kycontroller) | 3 min 33 s / 3 min 1 s / 2 min 51 s / 2 min 36 s |
 | Fixed-output downloads (git, wraps, crates, pnpm) | not timed separately; once |
 | Warm: `nix build .#kyber` again | 2 s (nothing is rebuilt) |
-| `kyber-source` tarball | 42 s (527.5 MiB) |
+| `kyber-source` tarball | about 40 s (480.1 MiB) |
 
 Sizes (`nix path-info -Sh`; closure sizes include every dependency):
 
 | Output | Closure |
 |---|---|
-| `kyber` | 339.0 MiB, 78 store paths (no rustc, python or compiler: only libgcc and libstdc++) |
-| `kymedia` | 278.6 MiB |
-| `kynput` | 114.3 MiB |
+| `kyber` | 318.1 MiB (no rustc, python or compiler: only libgcc and libstdc++) |
+| `kymedia` | 278.5 MiB |
+| `kynput` | 93.5 MiB |
 | `kyber-web` | 3.1 MiB (the bundle: 3.2 MiB on disk) |
-| `kyber-source-0.29.0.tar.zst` | 527.5 MiB |
+| `kyber-source-0.29.0.tar.zst` | 480.1 MiB (was 527.5 with kysdk and VLC in twice; now mostly the four cargo vendors) |
 
 ### Checklist B: build and boot after `nix-builder` exists
 
