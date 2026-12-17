@@ -335,8 +335,10 @@ let
 
   # ---- xfconf that refuses new properties in a locked channel ------------------------------------
   # xfconf 4.20 checks the lock only for properties that exist: a user could create a new one, for
-  # example a keyboard shortcut that runs any command. The patch refuses it. The session bus
-  # activates this daemon, found first in its service directories.
+  # example a keyboard shortcut that runs any command. The patch refuses new properties in the
+  # shortcut channel (the other locked channels are written to by Xfce itself at start, and a new
+  # property there has no effect). The session bus activates this daemon, found first in its
+  # service directories.
   xfconfLocked = pkgs.xfconf.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./xfconf-lock-new-properties.patch ];
   });

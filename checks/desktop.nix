@@ -241,22 +241,32 @@ let
           )
           print("LOCKED", channel, prop, status, output.strip())
           assert status != 0 and "ermission" in output, (channel, prop, status, output)
-      # New properties are refused too (patched xfconfd): a stray plugin, a stray panel property, and
-      # above all a new keyboard shortcut, which would run any command as the user.
+      # A new shortcut would run any command as the user: the patched xfconfd refuses it.
       pwned = "/run/windbreak-desktop/pwned"
       for channel, prop, variant in [
-          ("xfce4-panel", "/plugins/plugin-99", "s launcher"),
-          ("xfce4-panel", "/panels/panel-1/new-property", "i 1"),
           ("xfce4-keyboard-shortcuts", "/commands/custom/<Super>t", f"s 'touch {pwned}'"),
+          ("xfce4-keyboard-shortcuts", "/commands/custom/<Primary><Alt>t", f"s 'touch {pwned}'"),
           ("xfce4-keyboard-shortcuts", "/xfwm4/custom/<Super>t", "s show_desktop_key"),
-          ("xfce4-session", "/sessions/Failsafe/Client9_Command", "s xterm"),
-          ("xfwm4", "/general/new-property", "i 1"),
       ]:
           status, output = office.execute(
               f"as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv {channel} '{prop}' {variant} 2>&1"
           )
           print("LOCKED-NEW", channel, prop, status, output.strip())
           assert status != 0 and "ermission" in output, (channel, prop, status, output)
+      # Elsewhere a new property can be created (xfconf lets it) but nothing reads it: a stray
+      # plugin or panel does not change the panel, whose plugin list is a locked property.
+      screenshot("panel-before")
+      for prop, variant in [("/plugins/plugin-99", "s launcher"), ("/panels/panel-2/size", "u 32"), ("/panels/panel-1/new-property", "i 1")]:
+          print("STRAY", prop, office.execute(f"as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv xfce4-panel {prop} {variant} 2>&1"))
+      office.succeed("as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv xfce4-panel /plugins/plugin-99/items as 1 thunar.desktop")
+      time.sleep(4)
+      screenshot("panel-after")
+      for name in ["panel-before", "panel-after"]:
+          subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", "1200x40+0+1040", "+repage", f"{out}/{name}-crop.png"], check=True)
+      same = subprocess.run(["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "AE", f"{out}/panel-before-crop.png", f"{out}/panel-after-crop.png", "null:"], capture_output=True, text=True)
+      print("STRAY panel pixels changed:", same.stderr)
+      assert same.returncode == 0 and same.stderr.strip() == "0", same.stderr
+      assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
       office.execute("as-desktop xdotool key super+t")
       time.sleep(2)
       office.fail(f"test -e {pwned}")

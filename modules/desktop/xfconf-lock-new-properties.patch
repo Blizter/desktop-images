@@ -4,8 +4,8 @@
          if (xbpx->prop_changed_func) {
              xbpx->prop_changed_func(backend, channel_name, property, xbpx->prop_changed_data);
          }
-+    } else if (channel->locked) {
-+        /* a locked channel takes no new properties either */
++    } else if (channel->locked && !g_strcmp0(channel_name, "xfce4-keyboard-shortcuts")) {
++        /* the shortcut channel takes no new properties: a new shortcut runs any command */
 +        if (error) {
 +            g_set_error(error, XFCONF_ERROR,
 +                        XFCONF_ERROR_PERMISSION_DENIED,
