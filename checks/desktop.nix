@@ -251,7 +251,8 @@ let
       processes = office.succeed("ps -eo comm=")
       for name in ["xfce4-screensaver", "xscreensaver", "light-locker", "xss-lock", "xfce4-power-man", "upowerd", "gnome-screensav", "xflock4", "xfce4-terminal", "xterm"]:
           assert name not in processes.split(), name
-      for program in ["xfce4-screensaver", "xflock4", "xfce4-power-manager", "xfce4-terminal", "xterm", "xscreensaver"]:
+      # xflock4 is xfce4-session's script; with no locker installed it has nothing to start.
+      for program in ["xfce4-screensaver", "xfce4-power-manager", "xfce4-terminal", "xterm", "xscreensaver"]:
           office.fail(f"as-desktop bash -c 'command -v {program}'")
       xset = as_desktop("xset q")
       print(xset)
