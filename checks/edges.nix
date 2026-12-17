@@ -1,0 +1,172 @@
+# The edges of the operator's contract that the main session test does not reach:
+#
+# - `session-dataplane`: the lab operator gives every exposed session its own UDP port for the stream
+#   (windbreak --stream-ports 20000-20999, KYBER_DATAPLANE_PORT in session.env, written with the TLS
+#   pair). Kyber listens on it, the image's firewall accepts exactly that port and nothing else new, and a
+#   browser on a second VM streams through it (QUIC to UDP 20000).
+# - `session-failclosed`: with no TLS pair, with the identity provider unreachable, and with a data-plane
+#   port the firewall will not open, nothing listens on 8443, the unit does not restart in a loop, and
+#   (where the desktop started at all) the VM powers off.
+{ self, pkgs }:
+
+let
+  inherit (import ./nodes.nix { inherit self pkgs; }) mkNodeWith seedWithEnv sessionEnv idp;
+  inherit (import ./fixtures.nix { inherit pkgs; }) mkSeedWith mkNetwork;
+
+  userNet = mkNetwork {
+    address = "10.0.2.15/24";
+    gateway = "10.0.2.2";
+    dns = "10.0.2.3";
+  };
+  seedFor = name: extraEnv: tls: mkSeedWith { inherit name tls; sessionEnv = sessionEnv + extraEnv; networkConfig = userNet; };
+
+  dataplane = pkgs.testers.nixosTest {
+    name = "windbreak-session-dataplane";
+    nodes.desktop = mkNodeWith { persistentHome = false; seedDisc = seedFor "dataplane-seed" "KYBER_DATAPLANE_PORT=20000\n" true; };
+    nodes.client = {
+      virtualisation.memorySize = 3072;
+      virtualisation.cores = 4;
+      environment.systemPackages = [ pkgs.chromium pkgs.python3 ];
+    };
+    testScript = { nodes, ... }: ''
+      import json
+      import re
+      import time
+      from datetime import timedelta
+
+      failures = []
+
+
+      def check(label, condition, detail=""):
+          print(f"CHECK {'ok  ' if condition else 'FAIL'} {label}" + (f": {detail}" if detail else ""), flush=True)
+          if not condition:
+              failures.append(label)
+
+
+      start_all()
+      desktop.wait_for_unit("windbreak-dataplane-port.service")
+      desktop.wait_for_unit("windbreak-desktop.service")
+      desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=180))
+      print("UNIT windbreak-dataplane-port:", desktop.succeed("journalctl -u windbreak-dataplane-port.service --no-pager -o cat"))
+
+      def accepted_ports():
+          rules = desktop.succeed("iptables -S nixos-fw")
+          return rules, sorted(set(re.findall(r"-p (tcp|udp) .*--dport (\d+) -j nixos-fw-accept", rules)))
+
+      rules, ports = accepted_ports()
+      print("FIREWALL nixos-fw\n" + rules)
+      check("the firewall accepts exactly TCP 8443 and 8444, UDP 8443 and the session's UDP 20000", ports == [("tcp", "8443"), ("tcp", "8444"), ("udp", "20000"), ("udp", "8443")], str(ports))
+
+      address = "${nodes.desktop.networking.primaryIPAddress}"
+      token = open("${idp}/token").read().strip()
+      client.wait_for_unit("multi-user.target")
+      client.copy_from_host("${./browser_probe.py}", "/tmp/browser_probe.py")
+      client.execute(
+          "chromium --headless=new --no-sandbox --disable-gpu --ignore-certificate-errors "
+          "--autoplay-policy=no-user-gesture-required --window-size=1920,1080 "
+          "--remote-debugging-port=9222 --user-data-dir=/tmp/chrome about:blank >/tmp/chromium.log 2>&1 &"
+      )
+      client.wait_until_succeeds("python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9222/json/version')\"", timeout=timedelta(seconds=120))
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 40 - >/tmp/probe.json 2>/tmp/probe.err &")
+      desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=90))
+
+      udp = desktop.succeed("ss -Hlunp")
+      print("LISTENERS UDP while the browser streams\n" + udp)
+      kyber_udp = sorted(set(re.findall(r":(\d+)\s.*kycontroller", udp)))
+      check("Kyber listens on UDP 20000 and on no other UDP port", kyber_udp == ["20000"], str(kyber_udp))
+      tcp = desktop.succeed("ss -Hltn")
+      outside = sorted({line.split()[3].rsplit(":", 1)[1] for line in tcp.splitlines() if not line.split()[3].startswith(("127.", "[::1]", "127.0.0.53"))})
+      check("TCP listens on 8443 and 8444 only, outside the loopback", set(outside) <= {"8443", "8444"}, str(outside))
+
+      time.sleep(25)  # the stream runs: packets pass the rule
+      counters = desktop.succeed("iptables -nvx -L nixos-fw")
+      line = [l for l in counters.splitlines() if "dpt:20000" in l]
+      print("FIREWALL counters\n" + counters)
+      packets = int(line[0].split()[0]) if line else 0
+      check("packets passed through the UDP 20000 rule", packets > 100, str(packets))
+      client.succeed("touch /tmp/probe.stop")
+      client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=120))
+      events = client.succeed("grep -a '^EVENT' /tmp/probe.err | cut -c1-200")
+      print("CLIENT events\n" + events)
+      check("the client was told port 20000 and connected over WebTransport", "Port: 20000" in events and "Session started" in events, events[-400:])
+      check("the page reached Streaming", "Streaming started" in events, events[-300:])
+      assert not failures, failures
+    '';
+  };
+
+  mkFail = { name, tls ? true, extra ? "", withIdp ? true }: mkNodeWith {
+    persistentHome = false;
+    memory = 3072;
+    cores = 2;
+    inherit withIdp;
+    seedDisc = seedFor "${name}-seed" extra tls;
+  };
+
+  failclosed = pkgs.testers.nixosTest {
+    name = "windbreak-session-failclosed";
+    nodes.notls = mkFail { name = "notls"; tls = false; };
+    nodes.noidp = mkFail { name = "noidp"; withIdp = false; };
+    nodes.badport = mkFail { name = "badport"; extra = "KYBER_DATAPLANE_PORT=30000\n"; };
+    testScript = ''
+      import time
+      from datetime import timedelta
+
+      failures = []
+
+
+      def check(label, condition, detail=""):
+          print(f"CHECK {'ok  ' if condition else 'FAIL'} {label}" + (f": {detail}" if detail else ""), flush=True)
+          if not condition:
+              failures.append(label)
+
+
+      def watch_until_off(machine, limit):
+          """Poll the VM until it is gone: was 8443 ever open, how often was the unit started, what did it say."""
+          seen = {"listened": False, "starts": set(), "journal": ""}
+          started = time.monotonic()
+          while time.monotonic() - started < limit:
+              try:
+                  status, output = machine.execute(
+                      "(ss -Hltn | grep -q ':8443 ' && echo LISTENING); systemctl show -p NRestarts -p InvocationID --value windbreak-desktop.service; "
+                      "journalctl -u windbreak-desktop.service --no-pager -o cat | tail -30",
+                      timeout=10,
+                  )
+              except Exception:
+                  return seen, time.monotonic() - started
+              seen["listened"] |= "LISTENING" in output
+              lines = output.splitlines()
+              seen["starts"] |= {line for line in lines if re.fullmatch(r"[0-9a-f]{32}", line)}
+              seen["journal"] = output or seen["journal"]
+              time.sleep(0.5)
+          return None, limit
+
+
+      import re
+      start_all()
+      for machine in [notls, noidp]:
+          machine.wait_for_unit("windbreak-seed.service")
+      for machine, needle in [(notls, "cannot read"), (noidp, "")]:
+          seen, took = watch_until_off(machine, 150)
+          print(f"{machine.name}: end of the VM after {took:.1f} s; journal at the last look:\n{seen['journal'] if seen else ''}")
+          check(f"{machine.name}: the VM powers off by itself", seen is not None, f"{took:.1f}")
+          if seen is not None:
+              check(f"{machine.name}: nothing ever listened on 8443", not seen["listened"])
+              check(f"{machine.name}: the desktop unit started once (no restart loop)", len(seen["starts"]) <= 1, str(seen["starts"]))
+              check(f"{machine.name}: the unit said why" + (f" ({needle})" if needle else ""), needle in seen["journal"], seen["journal"][-300:])
+
+      badport.wait_for_unit("windbreak-seed.service")
+      badport.wait_until_succeeds("systemctl is-failed windbreak-dataplane-port.service", timeout=timedelta(seconds=60))
+      time.sleep(20)
+      print("badport journal:\n" + badport.succeed("journalctl -u windbreak-dataplane-port.service -u windbreak-desktop.service --no-pager -o cat"))
+      check("badport: the firewall step refused a port outside the range", badport.execute("systemctl is-failed windbreak-dataplane-port.service")[0] == 0)
+      check("badport: the desktop did not start", badport.execute("systemctl is-active windbreak-desktop.service")[0] != 0)
+      check("badport: nothing listens on 8443", badport.execute("ss -Hltn | grep -q ':8443 '")[0] != 0)
+      check("badport: no rule for UDP 30000", "30000" not in badport.succeed("iptables -S nixos-fw"))
+      assert not failures, failures
+    '';
+  };
+in
+{
+  session-failclosed = failclosed;
+  session-dataplane = dataplane;
+}

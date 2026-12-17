@@ -132,6 +132,7 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
+        // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/edges.nix { inherit self pkgs; })
       );
     };
 }

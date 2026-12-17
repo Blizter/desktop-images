@@ -89,7 +89,7 @@ let
     nodes.office = mkNode true;
     # A second boot, for the `--halt` form of the log-out (the first VM is gone by then).
     nodes.office2 = mkNode false;
-    # A third, for the stop sequence (what `systemctl stop` of the desktop unit does).
+    # A third, for the stop sequence the operator triggers: the ACPI power button.
     nodes.office3 = mkNode false;
 
     testScript = ''
@@ -367,7 +367,7 @@ let
       if EXPECT_ELEMENT_KEYRING_DIALOG:
           office.wait_until_succeeds("as-desktop wmctrl -lx | grep -q 'electron.Electron .* No encryption support$'", timeout=timedelta(seconds=60))
       else:
-          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -q 'element.* Element'", timeout=timedelta(seconds=60))
+          office.wait_until_succeeds("as-desktop wmctrl -lx | grep -Eq '^0x[0-9a-f]+ +[0-9-]+ +element-desktop\\.element-desktop +[^ ]+ +Element$'", timeout=timedelta(seconds=60))
           office.fail("as-desktop wmctrl -l | grep -q 'No encryption support'")
       # Element keeps its sandbox: no --no-sandbox on any Electron process.
       office.fail("pgrep -af -- '--no-sandbox'")
@@ -389,19 +389,31 @@ let
       print(f"LOGOUT --halt: VM powered off {time.monotonic() - t_halt:.1f} s after the request")
       assert time.monotonic() - t_halt < 90
 
-      # --- The stop sequence: stopping the unit asks Xfce to log out, and everything ends within the budget
+      # --- The stop sequence, the operator's way: Incus stops a VM by pressing its ACPI power button
+      # (`system_powerdown`); logind powers the VM off, systemd stops the desktop unit, which runs the
+      # stop sequence. Xfce itself must not react (no dialog, no log-out prompt).
       office3.start()
       office3.wait_for_unit("windbreak-desktop.service")
       office3.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
       office3.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+      for process in ["xfce4-power-man", "upowerd", "acpid"]:
+          office3.fail(f"pgrep -x {process}")
+      windows_before = set(line.split()[0] for line in office3.succeed("as-desktop wmctrl -l").splitlines())
       office3.execute("(journalctl -u windbreak-desktop.service -f -o cat --no-pager >/dev/ttyS0 2>&1 &)")
       t_stop = time.monotonic()
-      office3.execute("systemctl --no-block stop windbreak-desktop.service")
-      # The unit ends successfully, and the contract powers the VM off when the desktop ends.
+      office3.send_monitor_command("system_powerdown")
+      windows_during = set()
+      for _ in range(6):
+          try:
+              windows_during |= set(line.split()[0] for line in office3.execute("as-desktop wmctrl -l", timeout=10)[1].splitlines())
+          except Exception:  # the VM has begun to power off
+              break
+          time.sleep(0.5)
+      assert windows_during <= windows_before, windows_during - windows_before
       office3.wait_for_shutdown(timeout=timedelta(seconds=90))
       stop_took = time.monotonic() - t_stop
-      print(f"STOP unit stop to VM power-off: {stop_took:.1f} s")
-      assert stop_took < 90
+      print(f"STOP power button to VM power-off: {stop_took:.1f} s")
+      assert stop_took < 60, stop_took
       print(f"TIME total: {time.monotonic() - t_start:.1f} s")
     '';
   };

@@ -108,6 +108,12 @@ class WebSocket:
         masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
         self.sock.sendall(header + mask + masked)
 
+    def send_binary(self, payload):
+        mask = os.urandom(4)
+        header = bytes([0x82, 0x80 | len(payload)]) if len(payload) < 126 else bytes([0x82, 0x80 | 126]) + struct.pack(">H", len(payload))
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        self.sock.sendall(header + mask + masked)
+
     def receive(self):
         """The next data message as (opcode, bytes); pings are answered, a close ends it."""
         message, opcode = b"", None
@@ -256,11 +262,25 @@ def main():
     ]
     for thread in threads:
         thread.start()
-    # While the client is attached, `state` is what the operator's agent would answer.
+    # While the client is attached, `state` is what the operator's agent would answer: first with no
+    # input (idle grows), then after input sent over Kyber's input path (a mouse position, type 2:
+    # display id u32, x i16, y i16), when it must have dropped.
+    def agent_state():
+        connection = http.client.HTTPConnection(HOST, 8444, timeout=5)
+        connection.request("GET", "/state")
+        return json.loads(connection.getresponse().read().decode())
+
+    inputs = WebSocket("/websocket/inputs", client.cookie)
+    out["inputs_status"] = inputs.status
     time.sleep(seconds / 2)
-    connection = http.client.HTTPConnection(HOST, 8444, timeout=5)
-    connection.request("GET", "/state")
-    out["agent_state_while_attached"] = connection.getresponse().read().decode()
+    before = agent_state()
+    for step in range(4):
+        inputs.send_binary(bytes([2]) + struct.pack(">Ihh", display_id, 300 + 40 * step, 300 + 25 * step))
+        time.sleep(0.2)
+    time.sleep(1)
+    after = agent_state()
+    out["agent_state_while_attached"] = json.dumps(before)
+    out["idle_before_input"], out["idle_after_input"] = before.get("idle"), after.get("idle")
     for thread in threads:
         thread.join()
     done.set()

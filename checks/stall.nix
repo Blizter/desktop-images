@@ -70,7 +70,8 @@ let
                 row["browser_first_picture_s"] = first
                 row["browser_streaming"] = "Streaming" in err
             if ${toString cycles} > 0:
-                out = desktop.execute("${pkgs.python3}/bin/python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>/dev/null")[1]
+                out = desktop.execute("${pkgs.python3}/bin/python3 ${./kyber_cycles.py} ${idp}/token ${toString cycles} 20000000 2>&1")[1]
+                print(f"ITERATION {index} WEBSOCKET CYCLES\n" + out[-1500:])
                 cyc = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
                 row["ws_first_video_s"] = [c.get("first_video_s") for c in cyc]
                 row["ws_first_audio_s"] = [c.get("first_audio_s") for c in cyc]

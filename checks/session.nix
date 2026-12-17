@@ -1,7 +1,8 @@
 # The streaming session (P2): profiles/office.nix booted as the operator starts it, with Kyber,
 # the keyring, the session-end warning and the stop sequence. Two VMs: `streaming` ends its
-# session with the menu's log-out, `stopping` with `systemctl stop` of the desktop unit (the
-# operator's path at the idle and maximum-duration limits). Both end with unsaved Writer text,
+# session with the menu's log-out, `stopping` with the ACPI power button (`system_powerdown`: what
+# Incus sends when the operator stops a VM; the VM has no shell and no agent for anything else).
+# Both end with unsaved Writer text,
 # and the test asserts what a user gets back at the next start.
 #
 # Assertions that the first run of a new check taught us are noted where they are. A failed check
@@ -98,7 +99,7 @@ let
       check("kycontroller runs as uid 1000", streaming.execute(f"test $(ps -o uid= -p {kycontroller} | tr -d ' ') = 1000")[0] == 0)
       check("kyavserver runs (started by kycontroller's watchdog)", pid_of(streaming, "kyavserver") != "")
       check("pulseaudio runs", pid_of(streaming, "pulseaudio") != "")
-      check("the agent runs", streaming.execute("pgrep -f windbreak-session-agent")[0] == 0)
+      check("the agent runs", streaming.execute("systemctl is-active windbreak-agent.service")[0] == 0)
       kynput = pid_of(streaming, "kynputserver")
       print("kynputserver with no client connected:", kynput or "not running (Kyber starts it with a client)")
 
@@ -128,7 +129,10 @@ let
       for section in ["kycontroller.auth.basic", "kycontroller.auth.jwt"]:
           check(f"{section} is disabled", re.search(rf"\[{re.escape(section)}\]\nenabled = false\n", config) is not None)
       check("kycontroller.auth.oidc is enabled", re.search(r"\[kycontroller.auth.oidc\]\nenabled = true\n", config) is not None)
-      check("the config is private (mode 600 or 700 only)", streaming.execute(f"test $(stat -c %a /proc/{kycontroller}/root/tmp/kyber) = 700")[0] == 0)
+      modes = streaming.succeed(f"stat -c '%a %n' /proc/{kycontroller}/root/tmp/kyber /proc/{kycontroller}/root/tmp/kyber/* /run/kyber-tls/*").splitlines()
+      print("MODES", modes)
+      check("the config directory is 700 and the files in it 600", all(line.split()[0] == ("700" if line.endswith("/kyber") else "600") for line in modes if "/tmp/kyber" in line), str(modes))
+      check("the TLS pair is 440", all(line.split()[0] == "440" for line in modes if "kyber-tls" in line), str(modes))
 
       # The page over https, with the session's own pair.
       streaming.succeed("fetch -o /tmp/index.html https://127.0.0.1:8443/webclient/ | grep -qx 200")
@@ -145,6 +149,23 @@ let
       state = streaming.succeed("cat /tmp/state.json").strip()
       print("AGENT /state:", state)
       check("the agent answers {attached: false} with no client", json.loads(state) == {"attached": False}, state)
+
+      # The agent: its port is held by systemd, the agent is another uid, and it comes back when it dies.
+      sockets = streaming.succeed("ss -Hltnp 'sport = :8444'")
+      print("AGENT socket:", sockets.strip())
+      check("port 8444 is held by systemd (pid 1)", "pid=1," in sockets, sockets)
+      agent_pid = streaming.succeed("systemctl show -p MainPID --value windbreak-agent.service").strip()
+      check("the agent's unit is running", agent_pid not in ("", "0"), agent_pid)
+      check("the agent runs as its own user, not the session's", streaming.succeed(f"ps -o user= -p {agent_pid}").strip().startswith("windbrea"), agent_pid)
+      status, output = streaming.execute("as-desktop pkill -f windbreak-session-agent")
+      check("the session's user cannot kill the agent", streaming.execute(f"kill -0 {agent_pid}")[0] == 0 and status != 0, f"{status} {output}")
+      status, output = streaming.execute("as-desktop ${pkgs.python3}/bin/python3 -c \"import socket; s = socket.socket(); s.bind(('', 8444))\" 2>&1")
+      check("the session's user cannot take port 8444", status != 0 and "in use" in output, output)
+      streaming.succeed(f"kill {agent_pid}")
+      status, output = streaming.execute("as-desktop ${pkgs.python3}/bin/python3 -c \"import socket; s = socket.socket(); s.bind(('', 8444))\" 2>&1")
+      check("nor while the agent is down: systemd still holds it", status != 0 and "in use" in output, output)
+      streaming.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -qx 200", timeout=timedelta(seconds=30))
+      check("a new agent answers", True)
 
       # Listeners: exactly the contract's ports on non-loopback addresses.
       listeners = streaming.succeed("ss -Hltun")
@@ -188,6 +209,16 @@ let
           peers = [s for s in sockets if s[1] in {m[3] for m in mine.values()} and f'pid={target_pid},' in s[4]]
           print(f"SOCKETS {name} -> {target}: {len(peers)} connection(s)")
           check(f"{name} is connected to {target}", len(peers) > 0)
+
+      # PulseAudio takes no module after its start (--disallow-module-loading).
+      status, output = streaming.execute("as-desktop ${pkgs.pulseaudio}/bin/pactl load-module module-null-sink sink_name=extra 2>&1")
+      check("PulseAudio refuses to load a module at run time", status != 0 and "extra" not in streaming.succeed("as-desktop ${pkgs.pulseaudio}/bin/pactl list short sinks"), output)
+
+      # No public resolver is built in: only what the operator's network configuration names.
+      check("resolved.conf has an empty FallbackDNS", streaming.execute("grep -x 'FallbackDNS=' /etc/systemd/resolved.conf")[0] == 0)
+      resolved = streaming.succeed("resolvectl status")
+      print("RESOLVED\n" + resolved)
+      check("resolved lists no fallback DNS servers (1.1.1.1, 8.8.8.8, 9.9.9.9)", not any(address in resolved for address in ["1.1.1.1", "8.8.8.8", "9.9.9.9"]), resolved[:300])
 
       # ---------------------------------------------------------------- the keyring
       status, output = streaming.execute("as-desktop bash -c 'printf s3cret | secret-tool store --label=windbreak-test kind roundtrip'")
@@ -246,15 +277,26 @@ let
       # Meanwhile the screen changes (the pointer moves over a window), so there is something to encode.
       # First the QUIC data plane alone: its UDP listener (the contract's UDP 8443) while a client is signed in.
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 6 mux >/tmp/mux.json 2>/tmp/mux.err &")
-      time.sleep(3)
+      streaming.wait_until_succeeds("ss -Hlunp | grep -q ':8443 '", timeout=timedelta(seconds=30))
       udp = streaming.succeed("ss -Hlunp | grep ':8443 '")
+      outside_udp = streaming.succeed("ss -Hltun")
+      print("LISTENERS while a client is signed in (QUIC data plane)\n" + outside_udp)
       print("STREAM UDP listener while a client is signed in:", udp.strip())
       check("UDP 8443 is open once a client signs in (Kyber's QUIC data plane)", "kycontroller" in udp, udp)
       streaming.wait_until_succeeds("test -s /tmp/mux.json", timeout=timedelta(seconds=30))
       print("MUX result:", streaming.succeed("cat /tmp/mux.json").strip())
-      time.sleep(16)  # the seat stays with a login for 15 s (seat takeover patch)
+      streaming.wait_until_fails("ss -Hlun | grep -q ':8443 '", timeout=timedelta(seconds=30))  # the session ended, the seat is free
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
-      time.sleep(4)
+      streaming.wait_until_succeeds("grep -q start_session /tmp/probe.err", timeout=timedelta(seconds=30))
+      streaming.wait_until_succeeds("ss -Hltn | grep -q ':8444 '")
+      during = streaming.succeed("ss -Hltun")
+      print("LISTENERS while a client streams over WebSocket\n" + during)
+      during_outside = sorted({
+          f"{fields[0]}:{fields[4].rsplit(':', 1)[1]}"
+          for fields in (line.split() for line in during.splitlines())
+          if not re.match(r"(127\.|\[::1\]|\[fe80)", fields[4]) and not fields[4].startswith("*%lo")
+      })
+      check("while a client streams, still only 8443 and 8444 TCP listen outside the loopback", set(during_outside) <= {"tcp:8443", "tcp:8444"}, str(during_outside))
       # The window is dragged over the screen while the client streams (the encoder has something to
       # do). The probe's session is short, so the CPU of the encoder is measured in browser.nix.
       for step in range(24):
@@ -278,6 +320,11 @@ let
       check("audio: the stream is opened", " 101 " in audio.get("status", ""), audio.get("status", ""))
       print("STREAM agent while attached:", probe.get("agent_state_while_attached"), "| after:", probe.get("agent_state_after"))
       check("the agent reports a client while one is attached", json.loads(probe.get("agent_state_while_attached", "{}")).get("attached") is True, str(probe.get("agent_state_while_attached")))
+      idle_before, idle_after = probe.get("idle_before_input"), probe.get("idle_after_input")
+      print(f"STREAM idle before and after input over Kyber's input path: {idle_before} -> {idle_after}")
+      check("the agent reports an idle time while a client is attached", isinstance(idle_before, (int, float)) and isinstance(idle_after, (int, float)), str((idle_before, idle_after)))
+      check("input over Kyber's input path resets the idle time", isinstance(idle_before, (int, float)) and isinstance(idle_after, (int, float)) and idle_before >= 4 and idle_after < 3, str((idle_before, idle_after)))
+      check("audio: data arrives (PulseAudio's module loading is off)", audio.get("messages", 0) > 0, str(audio))
       check("the agent reports none after it left", json.loads(probe.get("agent_state_after", "{}")).get("attached") is False, str(probe.get("agent_state_after")))
       print("STREAM processes\n" + streaming.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-rss | grep -E 'kycontroller|kyavserver|kynputserver|pulseaudio|Xorg' | grep -v grep | cut -c1-160"))
 
@@ -296,12 +343,16 @@ let
           "token of another audience": login(f"-H 'Authorization: Bearer {open('${idp}/token-other-audience').read().strip()}'"),
           "expired token": login(f"-H 'Authorization: Bearer {open('${idp}/token-expired').read().strip()}'"),
           "text that is not a token": login("-H 'Authorization: Bearer e30.e30.e30'"),
+          "token of another issuer": login(f"-H 'Authorization: Bearer {open('${idp}/token-wrong-issuer').read().strip()}'"),
+          "token with alg none": login(f"-H 'Authorization: Bearer {open('${idp}/token-alg-none').read().strip()}'"),
+          "token HS256 keyed with the public key": login(f"-H 'Authorization: Bearer {open('${idp}/token-hs256').read().strip()}'"),
+          "token signed by a foreign key with the right kid": login(f"-H 'Authorization: Bearer {open('${idp}/token-foreign-key').read().strip()}'"),
           "basic login": login("-u admin:admin", "?auth=basic"),
           "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "?auth=jwt"),
       }
       for label, answer in codes.items():
           print(f"AUTH {label}: {answer}")
-      for label in ["made-up token", "token of another subject", "token of another audience", "expired token", "text that is not a token", "basic login", "jwt backend"]:
+      for label in ["made-up token", "token of another subject", "token of another audience", "expired token", "text that is not a token", "token of another issuer", "token with alg none", "token HS256 keyed with the public key", "token signed by a foreign key with the right kid", "basic login", "jwt backend"]:
           check(f"{label} is refused", codes[label][0] in ("400", "401", "403"), str(codes[label]))
       check("no token is not let in", codes["no token"][0] in ("400", "401", "403"), str(codes["no token"]))
       check("the JWT backend says it is disabled", "Disabled" in codes["jwt backend"][1], str(codes["jwt backend"]))
@@ -321,14 +372,17 @@ let
                   machine.execute("as-desktop wmctrl -c 'Welcome to LibreOffice'")
                   break
               time.sleep(2)
-          time.sleep(5)
+          machine.wait_until_succeeds("as-desktop xdotool getactivewindow getwindowname | grep -q 'Untitled 1'", timeout=timedelta(seconds=120))
 
       def type_in_writer(machine, text):
           machine.succeed(f"as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{{}} xdotool windowactivate --sync {{}} type --delay 40 \"{text}\"'")
 
       def writer_text(machine):
           machine.succeed("as-desktop bash -c 'xdotool key ctrl+a ctrl+c'")
-          time.sleep(1)
+          try:
+              machine.wait_until_succeeds("test -n \"$(as-desktop xclip -selection clipboard -o)\"", timeout=timedelta(seconds=15))
+          except Exception:
+              pass
           return machine.execute("as-desktop xclip -selection clipboard -o")[1].strip()
 
       # The extra applications of the stop test: what the stop sequence does to a browser and Element.
@@ -358,19 +412,45 @@ let
           type_in_writer(machine, second_text)
           check(f"{machine.name}: both texts are in Writer", writer_text(machine) == first_text + second_text)
           print(f"BACKUP on {machine.name} just before the end:\n" + machine.execute("ls -lR --time-style=full-iso /home/user/.config/libreoffice/4/user/backup; date")[1])
+      # KNOWN-LIMIT (README): gnome-keyring-daemon aborted once when a collection's Locked property was read
+      # over a bus connection that had opened no session (libsecret clients open one). Read it that way on
+      # fresh connections until it dies (at most 8 tries) and say what a lookup returns afterwards.
+      daemon_before = streaming.succeed("pgrep -u 1000 -f 'gnome-keyring-daemon' | head -1").strip()
+      reads = []
+      for _ in range(8):
+          reads.append(streaming.execute("as-desktop busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>&1")[1].strip())
+          if streaming.execute(f"kill -0 {daemon_before}")[0] != 0:
+              break
+      crashed = streaming.execute(f"kill -0 {daemon_before}")[0] != 0
+      lookup = streaming.execute("as-desktop timeout 20 secret-tool lookup kind roundtrip 2>&1")
+      print(f"KNOWN-LIMIT keyring: {len(reads)} reads of Locked on fresh connections: {reads[-2:]}; daemon crashed: {crashed}; lookup afterwards: {lookup}")
+      if crashed:
+          check("KNOWN-LIMIT: after the keyring daemon crashed, the secret stored before is not served (a new daemon has no password)", lookup[1].strip() != "s3cret", str(lookup))
       screenshot(streaming, "before-logout")
       screenshot(stopping, "before-stop")
 
       for machine in machines:
           machine.execute("(journalctl -u windbreak-desktop.service -f -o cat --no-pager >/dev/ttyS0 2>&1 &)")
+      windows_before = set(line.split()[0] for line in stopping.execute("as-desktop wmctrl -l")[1].splitlines())
       t_end = time.monotonic()
+      # The menu's log-out on one VM; on the other the operator's way: the ACPI power button, which Incus
+      # presses (`system_powerdown`) when a session is stopped.
       streaming.execute("as-desktop xfce4-session-logout --logout --fast")
-      stopping.execute("systemctl --no-block stop windbreak-desktop.service")
+      stopping.send_monitor_command("system_powerdown")
+      windows_during = set()
+      for _ in range(6):
+          try:
+              status, listing = stopping.execute("as-desktop wmctrl -l", timeout=10)
+          except Exception:  # the VM has begun to power off
+              break
+          windows_during |= set(line.split()[0] for line in listing.splitlines())
+          time.sleep(0.5)
+      check("the power button opened no window (no logout or shutdown dialog)", windows_during <= windows_before, str(windows_during - windows_before))
       for machine in machines:
           machine.wait_for_shutdown(timeout=timedelta(seconds=90))
           took = time.monotonic() - t_end
           print(f"END {machine.name}: VM powered off {took:.1f} s after the request")
-          check(f"{machine.name}: powered off within 90 s", took < 90, f"{took:.1f}")
+          check(f"{machine.name}: powered off within 60 s (the operator waits 90)", took < 60, f"{took:.1f}")
 
       # ---------------------------------------------------------------- the next start: what is back
       recovered = {}
@@ -381,6 +461,23 @@ let
           marker = machine.execute("cat /run/clean-stop-at-boot")
           print(f"MARKER on {machine.name}: the orderly-stop marker the last session left: {marker}")
           check(f"{machine.name}: the last session left its orderly-stop marker in the home", marker[0] == 0 and marker[1].strip().endswith("Z"), str(marker))
+          stop_log = machine.execute("cat /run/last-stop-at-boot")[1]
+          print(f"STOPLOG on {machine.name} (what the last session logged while it ended):\n{stop_log}")
+          expected = ["SIGTERM application", "stopping the services", "stopping the bus and X", "the session is down"]
+          if machine is stopping:
+              expected = ["stop requested", "warning shown", "log-out requested", "xfce4-session ended"] + expected
+              for application in ["(soffice.bin)", "(electron)", "(.firefox-wrappe)"]:
+                  check(f"{machine.name}: the stop sent SIGTERM to {application}", application in stop_log)
+          position = 0
+          ordered = True
+          for needle in expected:
+              found = stop_log.find(needle, position)
+              if found < 0:
+                  ordered = False
+                  break
+              position = found
+          check(f"{machine.name}: the stop ran in order: " + ", ".join(expected), ordered, stop_log[-800:])
+          check(f"{machine.name}: no application was left running after SIGTERM, and the stop was orderly", "still running after SIGTERM" not in stop_log and "orderly: 1" in stop_log, stop_log[-400:])
           check(f"{machine.name}: the new session removed it", machine.execute("test -e /home/user/.local/state/windbreak/clean-stop")[0] != 0)
           print(f"RECOVERY on {machine.name}: backup directory\n" + machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
           machine.execute("as-desktop-unit bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
@@ -393,7 +490,6 @@ let
           print(f"RECOVERY windows on {machine.name}:\n" + machine.execute("as-desktop wmctrl -l")[1])
           check(f"{machine.name}: the Document Recovery window is offered", shown)
           if shown:
-              time.sleep(3)
               screenshot(machine, f"recovery-{machine.name}")
               # As a user would: the document is ticked ("Not recovered yet"), Tab moves from the list to
               # "Recover Selected", Return presses it; what follows (a "Finish" button) takes Return too.
@@ -410,7 +506,7 @@ let
                   elif "LibreOffice Writer" in windows or "Untitled" in windows:
                       break
                   time.sleep(4)
-              time.sleep(5)
+              machine.wait_until_succeeds("as-desktop xdotool getactivewindow getwindowname | grep -q 'Untitled'", timeout=timedelta(seconds=60))
               screenshot(machine, f"recovered-{machine.name}")
               recovered[machine.name] = writer_text(machine)
               print(f"RECOVERED on {machine.name}: {recovered[machine.name]!r}")

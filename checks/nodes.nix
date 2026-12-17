@@ -70,6 +70,14 @@ rec {
       wantedBy = if withIdp then [ "multi-user.target" ] else [ ];
       before = [ "windbreak-desktop.service" ];
       serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${idpServer} ${idp}";
+      # Ready when it answers: Kyber fetches the realm's keys at its own start and exits if it cannot.
+      serviceConfig.ExecStartPost = pkgs.writeShellScript "windbreak-test-idp-ready" ''
+        for _ in $(seq 100); do
+          ${pkgs.python3}/bin/python3 -c "import socket; socket.create_connection(('127.0.0.1', 9443), 1)" 2>/dev/null && exit 0
+          sleep 0.1
+        done
+        exit 1
+      '';
     };
 
     # What the home held when the desktop was about to start: the orderly-stop marker of the last
