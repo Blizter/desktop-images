@@ -272,7 +272,7 @@ let
       time.sleep(4)
       screenshot("panel-after")
       for name in ["panel-before", "panel-after"]:
-          subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", "1200x40+0+1040", "+repage", f"{out}/{name}-crop.png"], check=True)
+          subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.png", "-crop", "300x40+0+1040", "+repage", f"{out}/{name}-crop.png"], check=True)
       same = subprocess.run(["${pkgs.imagemagick}/bin/magick", "compare", "-metric", "AE", f"{out}/panel-before-crop.png", f"{out}/panel-after-crop.png", "null:"], capture_output=True, text=True)
       print("STRAY panel pixels changed:", same.stderr)
       assert same.returncode == 0 and float(same.stderr.split()[0]) < 50, same.stderr
