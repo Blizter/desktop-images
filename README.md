@@ -588,8 +588,7 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - gnome-keyring 50: reading a collection's `Locked` property over a fresh D-Bus connection that had opened
   no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
   seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
-  session does not restart the keyring: a crashed daemon is D-Bus-activated again by the next client, locked,
-  and asks for a password.
+  session does not restart the keyring, and what a user would see after such a crash was not tested.
 - **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
   status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
   default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
