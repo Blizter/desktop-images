@@ -76,6 +76,9 @@ let
       wait_session(streaming)
       wait_session(stopping)
 
+      for machine in machines:
+          check(f"{machine.name}: a new home has no orderly-stop marker", machine.execute("test -e /run/clean-stop-at-boot")[0] != 0)
+
       # ---------------------------------------------------------------- the streaming server
       kyber_dir = "${kyber}"
       streaming.wait_until_succeeds("ss -ltn | grep -q ':8443 '", timeout=timedelta(seconds=120))
@@ -233,11 +236,27 @@ let
       print("MUX result:", streaming.succeed("cat /tmp/mux.json").strip())
       time.sleep(16)  # the seat stays with a login for 15 s (seat takeover patch)
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
-      time.sleep(5)
-      print("STREAM top while one client streams\n" + streaming.succeed("top -b -n 2 -d 4 -w 200 | tail -22"))
-      for step in range(12):
-          streaming.execute(f"as-desktop xdotool mousemove {200 + 60 * step} {300 + 25 * step}")
-          time.sleep(0.4)
+      time.sleep(4)
+      # CPU of the streaming parts over the window in which a window is dragged over the screen
+      # (the encoder has something to do): clock ticks from /proc, before and after.
+      def cpu_ticks(machine):
+          table = {}
+          for name in ["kycontroller", "kyavserver", "kynputserver", "pulseaudio", "Xorg"]:
+              pid = pid_of(machine, name)
+              if pid:
+                  table[name] = int(machine.succeed(f"awk '{{ print $14 + $15 }}' /proc/{pid}/stat").strip())
+          return table
+
+      ticks_before, t_before = cpu_ticks(streaming), time.monotonic()
+      for step in range(24):
+          streaming.execute(f"as-desktop wmctrl -r Nextcloud -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},900,600")
+          time.sleep(0.3)
+      ticks_after, t_after = cpu_ticks(streaming), time.monotonic()
+      print("STREAM top while one client streams\n" + streaming.succeed("top -b -n 1 -w 200 | head -16"))
+      for name, after in ticks_after.items():
+          if name in ticks_before:
+              print(f"STREAM CPU {name}: {(after - ticks_before[name]) / 100 / (t_after - t_before) * 100:.0f} % of one CPU over {t_after - t_before:.0f} s, a window dragged over the screen")
+      print("STREAM free -m with one client\n" + streaming.succeed("free -m"))
       streaming.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=60))
       print("PROBE stderr\n" + streaming.succeed("cat /tmp/probe.err"))
       probe = json.loads(streaming.succeed("cat /tmp/probe.json"))
@@ -353,6 +372,10 @@ let
           machine.start()
       for machine in machines:
           wait_session(machine)
+          marker = machine.execute("cat /run/clean-stop-at-boot")
+          print(f"MARKER on {machine.name}: the orderly-stop marker the last session left: {marker}")
+          check(f"{machine.name}: the last session left its orderly-stop marker in the home", marker[0] == 0 and marker[1].strip().endswith("Z"), str(marker))
+          check(f"{machine.name}: the new session removed it", machine.execute("test -e /home/user/.local/state/windbreak/clean-stop")[0] != 0)
           print(f"RECOVERY on {machine.name}: backup directory\n" + machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1])
           machine.execute("as-desktop-unit bash -c 'libreoffice --writer >/tmp/writer2.log 2>&1 &'")
       for machine in machines:

@@ -436,6 +436,13 @@ let
 
       ${preStart}
 
+      # Written when the session ended in an orderly way (every application closed on SIGTERM within
+      # the stop budget); removed at the start of the next session, so that a session that dies any
+      # other way leaves none.
+      marker="$HOME/.local/state/windbreak/clean-stop"
+      rm -f "$marker"
+      orderly=0
+
       xorg_pid="" session_pid="" bus_pid=""
       service_pids=() essential_pids=() service_names=()
       budget=${toString config.windbreak.session.stopBudget}
@@ -517,7 +524,10 @@ let
         done < <(application_pids)
         if [ "''${#apps[@]}" -gt 0 ] && ! wait_gone 12 "''${apps[@]}"; then
           for pid in "''${apps[@]}"; do
-            if kill -0 "$pid" 2>/dev/null; then say "still running after SIGTERM: $pid ($(cat "/proc/$pid/comm" 2>/dev/null))"; fi
+            if kill -0 "$pid" 2>/dev/null; then
+              say "still running after SIGTERM: $pid ($(cat "/proc/$pid/comm" 2>/dev/null))"
+              orderly=0
+            fi
           done
         fi
         say "stopping the services"
@@ -541,7 +551,11 @@ let
           kill -TERM "''${rest[@]}" 2>/dev/null || true
           wait_gone 1 "''${rest[@]}" || kill -KILL "''${rest[@]}" 2>/dev/null || true
         fi
-        say "the session is down, $((SECONDS - began)) s after its end began"
+        if [ "$orderly" -eq 1 ] && [ "$SECONDS" -lt "$deadline" ]; then
+          mkdir -p "$(dirname "$marker")"
+          date -u +%Y-%m-%dT%H:%M:%SZ >"$marker"
+        fi
+        say "the session is down, $((SECONDS - began)) s after its end began (orderly: $orderly)"
       }
       cleanup() {
         trap - EXIT
@@ -602,6 +616,7 @@ let
       trap stop TERM INT
       xfce4-session &
       session_pid=$!
+      orderly=1
       status=0
       # The session ends when xfce4-session does (a log-out), or when X or an essential service dies.
       wait -n "$session_pid" "$xorg_pid" "''${essential_pids[@]}" || status=$?
@@ -612,6 +627,7 @@ let
           if ! kill -0 "''${service_pids[$index]}" 2>/dev/null; then say "service ''${service_names[$index]} exited"; fi
         done
         if ! kill -0 "$xorg_pid" 2>/dev/null; then say "X exited"; fi
+        orderly=0
         status=1
       fi
       exit "$status"

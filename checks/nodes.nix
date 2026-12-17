@@ -61,6 +61,25 @@ in
       serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${idpServer} ${idp}";
     };
 
+    # What the home held when the desktop was about to start: the orderly-stop marker of the last
+    # session (the desktop removes it at its own start).
+    systemd.services.windbreak-test-marker = {
+      description = "Test: copy the orderly-stop marker aside before the desktop starts";
+      wantedBy = [ "multi-user.target" ];
+      requires = [ "windbreak-home.service" ];
+      after = [ "windbreak-home.service" ];
+      before = [ "windbreak-desktop.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "windbreak-test-marker" ''
+          if [ -e /home/user/.local/state/windbreak/clean-stop ]; then
+            cp /home/user/.local/state/windbreak/clean-stop /run/clean-stop-at-boot
+          fi
+        '';
+      };
+    };
+
     # Test tools only; none of them is in the image.
     environment.systemPackages = with pkgs; [
       xdotool
