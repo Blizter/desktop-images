@@ -395,7 +395,7 @@ let
       office.execute("as-desktop bash -c 'evince ${pdf} >/tmp/evince.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=240))
       # xdg-open (xdg-utils, with its perl paths trimmed) opens the PDF in Evince, the default handler.
-      office.execute("as-desktop pkill -x evince")
+      office.execute("as-desktop pkill -f '[e]vince'")
       office.wait_until_fails("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=30))
       office.execute("as-desktop bash -c 'xdg-open ${pdf} >/tmp/xdg-open.log 2>&1 &'")
       office.wait_until_succeeds("as-desktop wmctrl -l | grep -q 'windbreak-test.pdf'", timeout=timedelta(seconds=60))
@@ -422,7 +422,7 @@ let
       screenshot("desktop-apps")
 
       # --- A user logs out with an unsaved document, in a Writer that is a session client (XSMP)
-      office.execute("as-desktop pkill -f soffice")
+      office.execute("as-desktop pkill -f '[s]office'")
       office.wait_until_fails("as-desktop wmctrl -l | grep -q 'LibreOffice Writer'", timeout=timedelta(seconds=60))
       session_manager = office.succeed("tr '\\0' '\\n' < /proc/$(pgrep -u 1000 -f xfce4-panel | head -1)/environ | grep '^SESSION_MANAGER='").strip()
       print("SESSION", session_manager)
