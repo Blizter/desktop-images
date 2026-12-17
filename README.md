@@ -585,9 +585,34 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - Input: a client's keyboard and pointer reach X through XTEST; the probe starts the input service but sends
   no input. The web client's input in the browser test is not exercised either.
 - Kyber stops with the session if its identity provider cannot be reached at start.
+- **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
+  status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
+  default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
+  shows the video session started and no video packet. Once the screenshot call of the browser (a page
+  decoding 1080p in software) did not answer in 120 s. The cause is not found (the encoder was idle in
+  the failing runs; the client's Chromium main process was at 98 % of a CPU). Treat the check as a probe of
+  the browser path, not a gate; the WebSocket probe in `session-office` is the stable proof of
+  encoded video.
 - Not tested: `KYBER_DATAPLANE_PORT`, a reconnect or seat takeover, real GPU-less frame rates at load, touch.
 
-@@MEASUREMENTS@@
+### Measurements (builder VM `nix-builder`, shared with other builds; test VMs 4 vCPU, 6 GiB, KVM)
+
+| | |
+|---|---|
+| Image (`desktop-office-vm.qcow2`, zstd) | @@QCOW2@@ (2.32 GiB, 2,493,513,728 bytes, before Kyber) |
+| Closure of the system (`nix path-info -S`) | @@CLOSURE@@ (6.3 GiB at P3, 964 store paths) |
+| Idle memory, panel, Nextcloud and Kyber with no client, after 60 s | 577 MiB used of 5923 MiB (`free -m`); P3, without Kyber: 500 to 571 MiB |
+| Idle CPU with no client, 60 s (clock ticks) | `kycontroller` 3.0 % of one CPU, `kyavserver` 0.1 %, PulseAudio 0.1 %, Xorg 0.2 % |
+| With one client, WebSocket probe | 593 MiB used |
+| With one browser client (1080p, x264, the stream's default 20 Mbit/s) | 689 MiB used; the encoder process (`kyavserver`'s second process) 144 to 150 % of one CPU, still or with a window dragged over the screen (Xorg 13 %, `kycontroller` 14 to 27 %, PulseAudio 2 to 3 %) |
+| Stream of the probe, one window dragged, 12 s | H.264, 365 kbit/s on a nearly still screen |
+| Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 15 s). To the panel in the P3 test: 53 s |
+| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 14 s in the run that got there fastest (26 s in another; in 4 of 8 runs none came within 50 to 120 s, see "Known limits") |
+
+The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB.
+`mate-panel` (through xfce4-settings' xapp) is gone from the closure; KDE's `kio` still comes in through
+the Nextcloud client. The qcow2 is above 2 GiB, the limit the design assumes for release assets (risk 8
+there); the release path will change (above).
 
 ## Licence
 
