@@ -10,7 +10,7 @@
       "path": ".",
       "url": "https://gitlab.com/kyber/core/kysdk.git",
       "rev": "ebca32a08f6488ea23750943ded52119efd584d6",
-      "hash": "sha256-VeciWVNVvynrFI7oSCq6h4Pzfo88Ge/datOHgx13+Uc="
+      "hash": "sha256-sxXc/hyIUZsQ6NufPvuSdzhCHgn+/KXpQkBntcdrEf8="
     },
     {
       "name": "kyctl",
@@ -73,7 +73,7 @@
       "path": "kynput/external/rust-sdl2",
       "url": "https://gitlab.com/kyber/deps/rust-sdl2.git",
       "rev": "38ad0da9ff7b4b211e151570ab9510f3e8882f93",
-      "hash": "sha256-JPH584FiTT3fA9NSdl+jEr7OFp2SWpU+YHe1+m5H5L0="
+      "hash": "sha256-WDOE9486JGob3114WKiEPcr5ww2oDa7OAHv8sBcYqo8="
     },
     {
       "name": "kynput/external/vigem-client",
@@ -248,10 +248,10 @@
     "pnpm": "332c04ccc99959d7206936beb4eb2e305876d6d3b255ee00928e325ce9b226c4"
   },
   "vendorHashes": {
-    "kymedia": "",
-    "kynput": "",
+    "kymedia": "sha256-rvTUSCiKMHuj/Xk8Cf5AnqcWw6+N9ZpV1Qp6OD+qr+c=",
+    "kynput": "sha256-Kqx1eN7Y01scQWqMgw9b4cTR8b6YfjzI312yakI6q/4=",
     "kyctl": "sha256-jJ3OQ036bydfeAXqyERp9YMfFZhkVaxn7OdpvWbt/7E=",
-    "web": "",
-    "pnpm": ""
+    "web": "sha256-1Mq3u2ReeSWlwySdSMYgBGlORplmnZmTZ2nkOs4qzR4=",
+    "pnpm": "sha256-z3QbKIU4te4UOyNOLs8tWibwRWNpzak8JxadW+asVSk="
   }
 }
