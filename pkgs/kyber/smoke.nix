@@ -21,8 +21,18 @@ runCommand "kyber-smoke-${kyber.version}"
       test -x $k/bin/$prog || { echo "FAIL: no $prog in bin"; exit 1; }
     done
     $k/bin/kycontroller --help | head -n 5
-    $k/bin/kyavserver --help | head -n 5
-    $k/bin/kynputserver --help | head -n 5
+    $k/bin/kycontroller --help | grep -q 'Usage: kycontroller'
+    $k/bin/jwt-gen --help > /dev/null
+    # kyavserver and kynputserver take no options: kycontroller starts them and they talk to it
+    # over IPC. Alone, each loads every library, reads its configuration and stops at the missing
+    # controller. That is the proof they start (a loader error would say so instead).
+    for prog in kyavserver kynputserver; do
+      out=$($k/bin/$prog 2>&1 || true)
+      echo "$out" | head -n 4
+      echo "$out" | grep -q "INFO $prog - Using configuration file\|INFO $prog - No configuration file" \
+        || { echo "FAIL: $prog did not start"; exit 1; }
+      echo "$out" | grep -q 'IpcAddressUnavailable' || { echo "FAIL: $prog stopped for another reason"; exit 1; }
+    done
     echo "programs start: ok"
 
     w=$k/share/kyber/webclient
