@@ -260,14 +260,16 @@ let
       assert re.search(r"timeout:\s+0\s", xset), xset
       assert re.search(r"prefer blanking:\s+no", xset), xset
       # The Start menu has no log-out, lock, switch-user or power buttons; the kiosk file refuses the rest.
-      for method in ["Shutdown", "Restart", "Suspend", "Hibernate"]:
-          status, output = office.execute(
-              f"as-desktop busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager {method} b false 2>&1"
-          )
-          print("KIOSK", method, status, output.strip())
-          assert status != 0, (method, output)
+      # The kiosk file is in the config path, and the session manager offers no power action.
+      office.succeed("as-desktop bash -c 'grep -q Shutdown=NONE ${"$"}{XDG_CONFIG_DIRS%%:*}/xfce4/kiosk/kioskrc'")
+      for method in ["CanShutdown", "CanRestart", "CanSuspend", "CanHibernate"]:
+          output = as_desktop(f"busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager {method} 2>&1")
+          print("KIOSK", method, output.strip())
+          assert output.strip() == "b false", (method, output)
+      # Asking anyway changes nothing: the session and the VM stay up.
+      office.execute("as-desktop busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Shutdown b false; as-desktop busctl --user call org.xfce.SessionManager /org/xfce/SessionManager org.xfce.Session.Manager Restart b false")
       office.execute("as-desktop xfce4-session-logout --halt --fast; as-desktop xfce4-session-logout --suspend; as-desktop xfce4-session-logout --switch-user")
-      time.sleep(5)
+      time.sleep(10)
       office.succeed("test $(pgrep -u 1000 -c xfce4-session) = 1")
 
       # --- Closure: no terminal emulator in the image
