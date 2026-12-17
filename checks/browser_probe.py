@@ -122,6 +122,7 @@ def main():
     cdp.call("Network.enable")
     out["navigate"] = cdp.call("Page.navigate", url=url).get("result")
     started = time.monotonic()
+    printed = 0
     while time.monotonic() - started < seconds and not os.path.exists("/tmp/probe.stop"):
         time.sleep(2)
         answer = cdp.call("Runtime.evaluate", expression=SCRIPT, returnByValue=True)
@@ -130,12 +131,13 @@ def main():
         print(json.dumps(out["samples"][-1]), file=sys.stderr, flush=True)
         # Events arrive while a call is waiting for its answer: collect them with a cheap call.
         cdp.call("Runtime.evaluate", expression="1")
+        for event in cdp.events[printed:]:
+            print("EVENT", event, file=sys.stderr, flush=True)
+        printed = len(cdp.events)
     image = cdp.call("Page.captureScreenshot", format="png")
     with open(shot, "wb") as handle:
         handle.write(base64.b64decode(image["result"]["data"]))
     out["events"] = cdp.events[:400]
-    for event in out["events"]:
-        print("EVENT", event, file=sys.stderr, flush=True)
     print(json.dumps(out))
 
 

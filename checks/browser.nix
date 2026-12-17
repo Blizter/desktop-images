@@ -62,7 +62,14 @@ let
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
       print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
       # The first picture takes a while: Chromium's software H.264 decoder starts slowly.
-      client.wait_until_succeeds("grep -q '\"w\": 1920, \"h\": 1080' /tmp/probe.err", timeout=timedelta(seconds=120))
+      try:
+          client.wait_until_succeeds("grep -q '\"w\": 1920, \"h\": 1080' /tmp/probe.err", timeout=timedelta(seconds=120))
+      except Exception:
+          print("PROBE stderr when no picture came\n" + client.execute("cat /tmp/probe.err")[1][-6000:])
+          print("CLIENT top\n" + client.execute("top -b -n 1 -w 200 | head -14")[1])
+          print("DESKTOP top\n" + desktop.execute("top -b -n 1 -w 200 | head -14")[1])
+          print("CHROMIUM log\n" + client.execute("tail -20 /tmp/chromium.log")[1])
+          raise
       print(f"TIME browser start to the video canvas at 1920x1080: {time.monotonic() - t0:.1f} s")
       time.sleep(5)
 
