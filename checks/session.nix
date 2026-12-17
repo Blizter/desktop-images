@@ -392,6 +392,7 @@ let
           start_writer(machine)
           type_in_writer(machine, first_text)
           check(f"{machine.name}: the text is in Writer", writer_text(machine) == first_text)
+          machine.succeed("touch /tmp/first-text-typed")
           machine.succeed("as-desktop bash -c 'xdotool key ctrl+End'")
       stopping.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'firefox'", timeout=timedelta(seconds=240))
       stopping.wait_until_succeeds("as-desktop wmctrl -lx | grep -qi 'element'", timeout=timedelta(seconds=240))
@@ -402,7 +403,9 @@ let
       check("the profile has the AutoRecovery defaults", defaults == "2", defaults)
       for machine in machines:
           try:
-              machine.wait_until_succeeds("ls /home/user/.config/libreoffice/4/user/backup/*.odt", timeout=timedelta(seconds=150))
+              # A copy written after the text was typed: an earlier autosave of the still empty document
+              # (the timer does not wait for typing) would otherwise satisfy this and then recover nothing.
+              machine.wait_until_succeeds("find /home/user/.config/libreoffice/4/user/backup -name '*.odt' -size +1k -newer /tmp/first-text-typed | grep -q .", timeout=timedelta(seconds=150))
           except Exception:
               pass
           listing = machine.execute("ls -lR /home/user/.config/libreoffice/4/user/backup 2>&1")[1]
