@@ -26,6 +26,13 @@ let
       log="''${XDG_RUNTIME_DIR:?}/keyring.log"
       printf '%s' "$password" | gnome-keyring-daemon --foreground --components=secrets --login >"$log" 2>&1 &
       echo $! >>"''${WINDBREAK_KEEP_PIDS:?}"
+      # After --login the daemon waits for --start, which initialises its components (the secret
+      # service) and exports its environment; it connects through the daemon's control socket.
+      for _ in $(seq 100); do
+        [ -S "$XDG_RUNTIME_DIR/keyring/control" ] && break
+        sleep 0.1
+      done
+      gnome-keyring-daemon --start --components=secrets >>"$log" 2>&1
       # Xfce starts once the daemon holds its name: a request before that would D-Bus-activate a
       # second daemon, without the password, which asks for one.
       for _ in $(seq 100); do
