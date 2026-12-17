@@ -135,6 +135,9 @@ def main():
             print("EVENT", event, file=sys.stderr, flush=True)
         printed = len(cdp.events)
     out["events"] = cdp.events[:400]
+    if shot == "-":
+        print(json.dumps(out))
+        return
     try:
         cdp.sock.settimeout(90)
         image = cdp.call("Page.captureScreenshot", format="png")

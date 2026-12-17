@@ -20,6 +20,8 @@ let
     WINDBREAK_SESSION_END=2099-01-01T00:00:00Z
   '';
   seed = mkSeed "windbreak-office-seed" sessionEnv defaultNetwork;
+  # A settings disc with more variables in session.env (test-only: debug logging, a data-plane port).
+  seedWithEnv = name: extra: network: mkSeed name (sessionEnv + extra) network;
   # For the test with a second VM: the settings disc's address on the test driver's own network
   # (QEMU's user-mode network, which has the MAC the disc matches), so the vlan between the VMs is untouched.
   seedUserNet = mkSeed "windbreak-office-seed-usernet" sessionEnv (mkNetwork {
@@ -34,9 +36,9 @@ let
   '';
 in
 rec {
-  inherit seed seedUserNet idp;
+  inherit seed seedUserNet seedWithEnv mkNetwork defaultNetwork sessionEnv idp;
   mkNode = persistentHome: mkNodeWith { inherit persistentHome; seedDisc = seed; };
-  mkNodeWith = { persistentHome, seedDisc }: {
+  mkNodeWith = { persistentHome, seedDisc, cores ? 4 }: {
     imports = with self.nixosModules; [
       appliance
       session
@@ -50,7 +52,7 @@ rec {
     virtualisation.graphics = false;
     virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
     virtualisation.memorySize = 6144;
-    virtualisation.cores = 4;
+    virtualisation.cores = cores;
     virtualisation.qemu.options = [
       "-device virtio-scsi-pci,id=scsi0"
       (if persistentHome

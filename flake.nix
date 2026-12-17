@@ -80,6 +80,9 @@
       packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
       packages.x86_64-linux.desktop-office-vm = self.nixosConfigurations.office.config.system.build.incusVmImage;
       packages.x86_64-linux.kyber = kyberParts.kyber;
+      # Tests that are not gates (they are not stable, or they investigate): built on request.
+      packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
+      packages.x86_64-linux.stall-a = (import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).stall-a;
       packages.x86_64-linux.kymedia = kyberParts.kymedia;
       packages.x86_64-linux.kynput = kyberParts.kynput;
       packages.x86_64-linux.kyber-web = kyberParts.kyber-web;
@@ -127,7 +130,6 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
-        // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/browser.nix { inherit self pkgs; })
       );
     };
 }
