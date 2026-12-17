@@ -528,7 +528,7 @@ the agent answered `attached: true` while it was connected and `attached: false`
 (the portal's hand-off). It loads Kyber's wasm (built with Binaryen 133's `wasm-opt`: the module compiles and
 runs), supports H.264 through WebCodecs, signs in, connects the control plane, starts a session over
 WebTransport (QUIC, UDP 8443) and reaches the page's status `Streaming` with a 1920x1080 canvas. The test
-compares the browser's picture with the X screen (normalised RMSE); the screenshots are in the pull request.
+reports the browser's picture against the X screen (not asserted: see "Known limits").
 The browser reaches the desktop by its IPv4 address: the test network is dual-stack, Kyber's data plane
 listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was refused.
 
@@ -589,6 +589,22 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
   seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
   session does not restart the keyring, and what a user would see after such a crash was not tested.
+- **`browser-office` is not stable, and its picture is not asserted.** The browser path works end to end, but
+  on the shared builder the client VM cannot keep up: Chromium's main thread sits at about 98 % of a CPU
+  decoding 1080p in software, `VideoFrames have been skipped`, and the page answers DevTools calls up to
+  40 s late. In 8 runs of the test (after its first two, which failed on IPv6 name resolution), the page
+  reached the status `Streaming` every time. The first picture (the video canvas leaving its 800x600
+  default, "First video frame rendered") came in 5 runs (11.7 to 26 s after the page opened) and not within
+  50 to 120 s in 3; the console then shows the video session started and no video packet. A DevTools
+  screenshot did not arrive once in 120 s. The test asserts Streaming, WebTransport, the 1920x1080 canvas,
+  the first frame, the clipboard refusal and no streaming error; it reports the screenshot and its
+  difference from the X screen without asserting them (0.015 normalised RMSE on a still desktop; 0.33 to
+  0.43 when the last painted frame was older than the desktop). It is a probe of the browser path, not a
+  gate; the WebSocket probe in `session-office` is the stable proof of encoded video.
+- gnome-keyring 50: reading a collection's `Locked` property over a fresh D-Bus connection that had opened
+  no session made `gnome-keyring-daemon` abort once (assertions in `gkd_secret_service_get_pkcs11_session`,
+  seen in one run of the test, which asked that way; libsecret clients do not). Not investigated. The
+  session does not restart the keyring, and what a user would see after such a crash was not tested.
 - **`browser-office` is not stable.** In 8 runs of the final test on the shared builder, the page reached the
   status `Streaming` every time, but Kyber's first picture (the video canvas leaving its 800x600
   default) came in some runs within 14 to 26 s and in others not within 50 to 120 s: the console then
@@ -611,7 +627,7 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 | With one browser client (1080p, x264, the stream's default 20 Mbit/s) | 689 MiB used; the encoder process (`kyavserver`'s second process) 144 to 150 % of one CPU, still or with a window dragged over the screen (Xorg 13 %, `kycontroller` 14 to 27 %, PulseAudio 2 to 3 %) |
 | Stream of the probe, one window dragged, 12 s | H.264, 365 kbit/s on a nearly still screen |
 | Test VM start to a served web client and agent | 59 to 62 s (of which the test VM's own boot, from `systemd-analyze`: kernel 9 to 12 s, initrd 10 to 11 s, userspace 15 s). To the panel in the P3 test: 53 s |
-| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 14 s in the run that got there fastest (26 s in another; in 4 of 8 runs none came within 50 to 120 s, see "Known limits") |
+| Browser (Chromium on a second VM) | page open to a client attached: 6 to 12 s; to the first picture: 11.7 to 26 s in 5 of 8 runs, none within 50 to 120 s in the other 3 (see "Known limits") |
 
 The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB.
 `mate-panel` (through xfce4-settings' xapp) is gone from the closure; KDE's `kio` still comes in through
