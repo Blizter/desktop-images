@@ -17,6 +17,7 @@
   cargoDeps,
   chartjs,
   patches,
+  keycodeFix,
   cargo,
   rustc,
   wasm-bindgen-cli_0_2_100,
@@ -52,12 +53,12 @@ stdenv.mkDerivation (finalAttrs: {
 
   env = {
     CARGO_NET_OFFLINE = "true";
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"; # see kynput.nix
     VERGEN_GIT_DESCRIBE = version;
     RUSTFLAGS = "--cfg=web_sys_unstable_apis";
   };
 
   postPatch = ''
+    ${keycodeFix}
     patch -p1 < ${patches.webPortalLogin}
     patch -p1 < ${patches.webAudioBuffer}
     # the kysdk submodule is the tree already pinned for the native build

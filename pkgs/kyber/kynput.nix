@@ -9,6 +9,7 @@
   version,
   cargoDeps,
   patches,
+  keycodeFix,
   pkg-config,
   cargo,
   rustc,
@@ -50,13 +51,12 @@ stdenv.mkDerivation {
 
   env = {
     CARGO_NET_OFFLINE = "true";
-    # one codegen unit: with several, two builds of libkynput.so differed in code and layout
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1";
     # no git checkout in the sandbox: vergen takes the release name from here
     VERGEN_GIT_DESCRIBE = version;
   };
 
   postPatch = ''
+    ${keycodeFix}
     patch -d kynput -p1 < ${patches.kynput}
   '';
 

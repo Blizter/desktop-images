@@ -73,6 +73,21 @@ lib.makeScope newScope (
       name = "chart.umd.min.js";
     };
 
+    # keycode_macro (a proc macro of the keycode crates) writes its tables in HashSet order, which
+    # is random per process: two builds of libkynput.so and of the wasm differed. Sorting by
+    # variant name makes the output the same every time. Runs in postPatch, on the vendored copy
+    # (its checksum file lists no files, so cargo does not mind).
+    keycodeFix = ''
+      n=0
+      for f in $(find "$NIX_BUILD_TOP" -path '*-vendor/source-registry-*/keycode_macro-*/src/generate.rs'); do
+        chmod u+w "$f"
+        sed -i 's|key_maps\.iter()\.fold(|{ let mut sorted: Vec<\&KeyMap> = key_maps.iter().collect(); sorted.sort_by(\|a, b\| a.variant.cmp(\&b.variant)); sorted }.into_iter().fold(|' "$f"
+        grep -q 'sorted.sort_by' "$f" || { echo "keycodeFix: $f not patched"; exit 1; }
+        n=$((n + 1))
+      done
+      echo "keycodeFix: patched $n keycode_macro copies"
+    '';
+
     patches = {
       kynput = ./patches/kynput-xtest-input.patch;
       kyctl = ./patches/kyctl-seat-takeover.patch;

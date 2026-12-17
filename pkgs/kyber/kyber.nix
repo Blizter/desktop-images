@@ -12,6 +12,7 @@
   version,
   cargoDeps,
   patches,
+  keycodeFix,
   kymedia,
   kynput,
   kyber-web,
@@ -44,6 +45,7 @@ stdenv.mkDerivation {
 
   # kycontroller compiles kynput's crates from this tree too (work/Dockerfile applies it here)
   postPatch = ''
+    ${keycodeFix}
     patch -d kynput -p1 < ${patches.kynput}
     patch -d kyctl -p1 < ${patches.kyctl}
   '';
