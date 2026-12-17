@@ -277,18 +277,10 @@ exists (P2); that dialog is the window the test accepts.
   compiler and no network client (the closure check lists none), and the fence is at the network.
   `xfsettingsd` has no switch to turn its shortcut handling off, and no stock setting stops new
   properties. What would close it: an upstream xfconf that refuses new properties in a locked channel,
-  or this patch to `xfconfd/xfconf-backend-perchannel-xml.c`, in the `else` branch of the property
-  setter that creates a new property (not carried in this tree: another upstream patch per Xfce
-  update, and applied to every channel it broke Xfce's own start-up):
-
-  ```c
-  } else if (channel->locked) {
-      g_set_error(error, XFCONF_ERROR, XFCONF_ERROR_PERMISSION_DENIED,
-                  _("Permission denied while modifying property \"%s\" on channel \"%s\""),
-                  property, channel_name);
-      return FALSE;
-  } else {
-  ```
+  or a small patch to `xfconfd/xfconf-backend-perchannel-xml.c` that refuses a new property in a locked
+  channel (the diff is in the pull request description, not in this tree: it would be one more upstream
+  patch to re-check at each Xfce update, and applied to every locked channel it broke Xfce's own
+  start-up, so it would have to be limited to the shortcut channel).
 
   If a later xfconf refuses new shortcuts, `checks/desktop.nix` fails at the `KNOWN-LIMIT`
   assertions: change them and this section together.
