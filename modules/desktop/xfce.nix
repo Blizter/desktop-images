@@ -99,7 +99,9 @@ let
       <property name="show-command-settings" type="bool" value="false"/>
       <property name="show-command-lockscreen" type="bool" value="false"/>
       <property name="show-command-switchuser" type="bool" value="false"/>
-      <property name="show-command-logoutuser" type="bool" value="false"/>
+      <property name="show-command-logoutuser" type="bool" value="true"/>
+      <property name="command-logoutuser" type="string" value="xfce4-session-logout --logout --fast"/>
+      <property name="confirm-session-command" type="bool" value="true"/>
       <property name="show-command-logout" type="bool" value="false"/>
       <property name="show-command-restart" type="bool" value="false"/>
       <property name="show-command-shutdown" type="bool" value="false"/>
@@ -331,6 +333,26 @@ let
     // autostart
   );
 
+  # ---- xfconf that refuses new properties in a locked channel ------------------------------------
+  # xfconf 4.20 checks the lock only for properties that exist: a user could create a new one, for
+  # example a keyboard shortcut that runs any command. The patch refuses it. The session bus
+  # activates this daemon, found first in its service directories.
+  xfconfLocked = pkgs.xfconf.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./xfconf-lock-new-properties.patch ];
+  });
+  xfconfService = pkgs.writeTextDir "share/dbus-1/services/org.xfce.Xfconf.service" ''
+    [D-BUS Service]
+    Name=org.xfce.Xfconf
+    Exec=${xfconfLocked}/lib/xfce4/xfconf/xfconfd
+  '';
+  busConfig = pkgs.writeText "windbreak-session-bus.conf" ''
+    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    <busconfig>
+      <servicedir>${xfconfService}/share/dbus-1/services</servicedir>
+      <include>${pkgs.dbus}/share/dbus-1/session.conf</include>
+    </busconfig>
+  '';
+
   # ---- The session ---------------------------------------------------------------------------
   stateEnv = ''. "''${RUNTIME_DIRECTORY:-''${XDG_RUNTIME_DIR:-/run/windbreak-desktop}}/session.env"'';
   logout = pkgs.writeShellApplication {
@@ -412,7 +434,7 @@ let
       xset s off s noblank -dpms
 
       # The socket lives in the runtime directory: the unit has a private /tmp.
-      dbus-daemon --session --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
+      dbus-daemon --config-file=${busConfig} --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
         3>"$XDG_RUNTIME_DIR/bus-address" 4>"$XDG_RUNTIME_DIR/bus-pid"
       DBUS_SESSION_BUS_ADDRESS=$(<"$XDG_RUNTIME_DIR/bus-address")
       export DBUS_SESSION_BUS_ADDRESS

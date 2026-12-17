@@ -82,47 +82,53 @@ let
     touch $out
   '';
 
+  officeNode = {
+        imports = with self.nixosModules; [
+          appliance
+          session
+          image-incus-vm
+          desktop-xfce
+          device-laptop
+          apps-office
+          ../profiles/office.nix
+        ];
+        virtualisation.graphics = false;
+        virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
+        virtualisation.memorySize = 6144;
+        virtualisation.cores = 4;
+        virtualisation.qemu.options = [
+          "-device virtio-scsi-pci,id=scsi0"
+          "-drive file=${home},if=none,id=home,format=raw,snapshot=on"
+          "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
+          "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
+          "-device scsi-cd,drive=seed,bus=scsi0.0"
+        ];
+        # Test tools only; none of them is in the image.
+        environment.systemPackages = with pkgs; [
+          xdotool
+          wmctrl
+          xwd
+          xdpyinfo
+          xwininfo
+          (writeShellScriptBin "as-desktop" ''
+            # Run a command as uid 1000 inside the desktop session's environment.
+            set -a
+            . /run/windbreak-desktop/session.env
+            set +a
+            HOME=/home/user
+            exec ${pkgs.util-linux}/bin/runuser -u lab-admin -- "$@"
+          '')
+        ];
+      };
+
   test = pkgs.testers.nixosTest {
     name = "windbreak-office-desktop";
 
-    nodes.office = {
-      imports = with self.nixosModules; [
-        appliance
-        session
-        image-incus-vm
-        desktop-xfce
-        device-laptop
-        apps-office
-        ../profiles/office.nix
-      ];
-      virtualisation.graphics = false;
-      virtualisation.qemu.forceAccel = pkgs.lib.mkForce true;
-      virtualisation.memorySize = 6144;
-      virtualisation.cores = 4;
-      virtualisation.qemu.options = [
-        "-device virtio-scsi-pci,id=scsi0"
-        "-drive file=${home},if=none,id=home,format=raw,snapshot=on"
-        "-device scsi-hd,drive=home,serial=incus_home,bus=scsi0.0"
-        "-drive file=${seed}/seed.iso,if=none,id=seed,media=cdrom,readonly=on,format=raw"
-        "-device scsi-cd,drive=seed,bus=scsi0.0"
-      ];
-      # Test tools only; none of them is in the image.
-      environment.systemPackages = with pkgs; [
-        xdotool
-        wmctrl
-        xwd
-        xdpyinfo
-        xwininfo
-        (writeShellScriptBin "as-desktop" ''
-          # Run a command as uid 1000 inside the desktop session's environment.
-          set -a
-          . /run/windbreak-desktop/session.env
-          set +a
-          HOME=/home/user
-          exec ${pkgs.util-linux}/bin/runuser -u lab-admin -- "$@"
-        '')
-      ];
-    };
+    nodes.office = officeNode;
+    # A second boot, for the `--halt` form of the log-out (the first VM is gone by then).
+    nodes.office2 = officeNode;
+    # A third, for the stop sequence (what `systemctl stop` of the desktop unit does).
+    nodes.office3 = officeNode;
 
     testScript = ''
       import os
@@ -217,8 +223,6 @@ let
       office.succeed("grep -q DisableTelemetry /etc/firefox/policies/policies.json || grep -rq DisableTelemetry /run/current-system/sw/lib/firefox*")
 
       # --- Lockdown: refused through xfconf-query, as uid 1000
-      # Known limit (xfconf 4.20): a property the system file does not define can still be created in
-      # a locked channel. Every property that decides the layout is defined, so those are refused.
       # xfconf-query writes through a cache and exits 0 before the daemon answers, so the proof of
       # refusal is twofold: the value stays, and the daemon's own reply to SetProperty is an error.
       for channel, prop, query_args, variant in [
@@ -237,6 +241,47 @@ let
           )
           print("LOCKED", channel, prop, status, output.strip())
           assert status != 0 and "ermission" in output, (channel, prop, status, output)
+      # New properties are refused too (patched xfconfd): a stray plugin, a stray panel property, and
+      # above all a new keyboard shortcut, which would run any command as the user.
+      pwned = "/run/windbreak-desktop/pwned"
+      for channel, prop, variant in [
+          ("xfce4-panel", "/plugins/plugin-99", "s launcher"),
+          ("xfce4-panel", "/panels/panel-1/new-property", "i 1"),
+          ("xfce4-keyboard-shortcuts", "/commands/custom/<Super>t", f"s 'touch {pwned}'"),
+          ("xfce4-keyboard-shortcuts", "/xfwm4/custom/<Super>t", "s show_desktop_key"),
+          ("xfce4-session", "/sessions/Failsafe/Client9_Command", "s xterm"),
+          ("xfwm4", "/general/new-property", "i 1"),
+      ]:
+          status, output = office.execute(
+              f"as-desktop busctl --user call org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf SetProperty ssv {channel} '{prop}' {variant} 2>&1"
+          )
+          print("LOCKED-NEW", channel, prop, status, output.strip())
+          assert status != 0 and "ermission" in output, (channel, prop, status, output)
+      office.execute("as-desktop xdotool key super+t")
+      time.sleep(2)
+      office.fail(f"test -e {pwned}")
+
+      # --- Keyboard shortcuts: the stock defaults are replaced; what stays is listed and checked
+      shortcuts = as_desktop("xfconf-query -c xfce4-keyboard-shortcuts -lv")
+      print("SHORTCUTS\n" + shortcuts)
+      bound = sorted(line.split()[0] for line in shortcuts.splitlines() if "/custom/<" in line)
+      print("SHORTCUTS bound:", bound)
+      assert not [line for line in shortcuts.splitlines() if "/default/" in line], "stock defaults are active"
+      commands = [line for line in shortcuts.splitlines() if line.startswith("/commands/custom/<")]
+      assert [line.split()[0] for line in commands] == ["/commands/custom/<Super>e"], commands
+      for forbidden in ["terminal", "xflock4", "appfinder", "exo-open", "logout", "suspend", "hibernate", "power", "screenshooter", "xterm"]:
+          assert forbidden not in shortcuts.lower(), forbidden
+      # No run dialog and no search-action command runner in the Start menu.
+      office.fail("as-desktop bash -c 'command -v xfce4-appfinder'")
+      assert xfconf("xfce4-panel", "/plugins/plugin-1/search-actions") == "0"
+      assert xfconf("xfce4-panel", "/plugins/plugin-1/show-command-logoutuser") == "true"
+      for button in ["settings", "lockscreen", "switchuser", "logout", "restart", "shutdown", "suspend", "hibernate", "menueditor", "profile"]:
+          assert xfconf("xfce4-panel", f"/plugins/plugin-1/show-command-{button}") == "false", button
+      # What a user could run if they find a way (Thunar's "Open With", a LibreOffice macro): the closure's programs.
+      programs = office.succeed("ls /run/current-system/sw/bin").split()
+      print(f"REACHABLE sw/bin: {len(programs)} programs; interpreters:", [p for p in ["sh", "bash", "python3", "perl", "ruby", "node", "lua", "tclsh"] if p in programs])
+      print("REACHABLE network clients:", [p for p in ["curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "telnet", "ftp"] if p in programs])
+
       assert xfconf("xfce4-panel", "/panels/panel-1/size") == "32"
       assert xfconf("xfce4-panel", "/plugins/plugin-1/show-command-logout") == "false"
       # An unlocked channel still takes writes, so the refusals above are the lock and not a dead daemon.
@@ -314,9 +359,50 @@ let
       print("APPS windows\n" + as_desktop("wmctrl -lx"))
       screenshot("desktop-apps")
 
-      # --- A clean end: Xfce logs out without a prompt, the unit succeeds, the VM powers off
-      office.succeed("as-desktop ${office.config.windbreak.desktop.logoutCommand}")
-      office.wait_for_shutdown(timeout=timedelta(seconds=90))
+      # --- A user logs out from the Start menu with an unsaved document open: what happens
+      office.succeed("as-desktop bash -c 'xdotool search --name \"LibreOffice Writer\" | head -1 | xargs -I{} xdotool windowactivate --sync {} type --delay 40 \"unsaved text\"'")
+      screenshot("before-logout")
+      logout_command = xfconf("xfce4-panel", "/plugins/plugin-1/command-logoutuser")
+      assert logout_command == "xfce4-session-logout --logout --fast", logout_command
+      t_logout = time.monotonic()
+      office.execute(f"as-desktop {logout_command}")
+      time.sleep(6)
+      try:
+          screenshot("logout-after-6s")
+      except Exception as error:
+          print("LOGOUT no screenshot after 6 s:", error)
+      try:
+          office.wait_for_shutdown(timeout=timedelta(seconds=90))
+      except Exception:
+          print("LOGOUT did not power off within 90 s")
+          raise
+      print(f"LOGOUT --logout: VM powered off {time.monotonic() - t_logout:.1f} s after the request")
+      assert time.monotonic() - t_logout < 90
+
+      # --- The `--halt` form (refused as a shutdown by the kiosk file) also ends the session, and the VM powers off
+      office2.start()
+      office2.wait_for_unit("windbreak-desktop.service")
+      office2.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
+      office2.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+      t_halt = time.monotonic()
+      office2.execute("as-desktop xfce4-session-logout --halt --fast")
+      office2.wait_for_shutdown(timeout=timedelta(seconds=90))
+      print(f"LOGOUT --halt: VM powered off {time.monotonic() - t_halt:.1f} s after the request")
+      assert time.monotonic() - t_halt < 90
+
+      # --- The stop sequence: stopping the unit asks Xfce to log out, and everything ends within the budget
+      office3.start()
+      office3.wait_for_unit("windbreak-desktop.service")
+      office3.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
+      office3.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=60))
+      t_stop = time.monotonic()
+      office3.succeed("systemctl stop windbreak-desktop.service")
+      stop_took = time.monotonic() - t_stop
+      print(f"STOP unit stopped in {stop_took:.1f} s")
+      assert stop_took < ${toString office.config.windbreak.session.stopBudget}, stop_took
+      office3.fail("pgrep -u 1000 xfce4-session")
+      office3.fail("pgrep -x Xorg")
+      print(office3.succeed("journalctl -u windbreak-desktop.service --no-pager | tail -15"))
       print(f"TIME total: {time.monotonic() - t_start:.1f} s")
     '';
   };
