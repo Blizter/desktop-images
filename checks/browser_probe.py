@@ -2,7 +2,9 @@
 """Drive a headless Chromium (DevTools protocol) to open Kyber's web client against a desktop and
 report what it shows.
 
-Usage: browser_probe.py URL SECONDS SCREENSHOT.png
+Usage: browser_probe.py URL MAX_SECONDS SCREENSHOT.png
+
+Runs until MAX_SECONDS or until the file /tmp/probe.stop exists, then takes the screenshot.
 
 Chromium must already run with --remote-debugging-port=9222. Prints one JSON object on the last
 line: the page's text and canvas sizes at intervals, and the console and network events.
@@ -81,7 +83,8 @@ class Cdp:
             params = answer.get("params", {})
             if method == "Runtime.consoleAPICalled":
                 text = " ".join(str(arg.get("value", arg.get("description", ""))) for arg in params.get("args", []))
-                self.events.append(f"console.{params.get('type')}: {text}"[:400])
+                if "[Audio] Buffering" not in text:
+                    self.events.append(f"console.{params.get('type')}: {text}"[:400])
             elif method == "Runtime.exceptionThrown":
                 details = params.get("exceptionDetails", {})
                 self.events.append(f"exception: {details.get('text')} {details.get('exception', {}).get('description', '')}"[:400])
@@ -119,8 +122,8 @@ def main():
     cdp.call("Network.enable")
     out["navigate"] = cdp.call("Page.navigate", url=url).get("result")
     started = time.monotonic()
-    while time.monotonic() - started < seconds:
-        time.sleep(5)
+    while time.monotonic() - started < seconds and not os.path.exists("/tmp/probe.stop"):
+        time.sleep(2)
         answer = cdp.call("Runtime.evaluate", expression=SCRIPT, returnByValue=True)
         value = answer.get("result", {}).get("result", {}).get("value")
         out["samples"].append({"at": round(time.monotonic() - started), "page": json.loads(value) if value else answer})
@@ -130,7 +133,7 @@ def main():
     image = cdp.call("Page.captureScreenshot", format="png")
     with open(shot, "wb") as handle:
         handle.write(base64.b64decode(image["result"]["data"]))
-    out["events"] = cdp.events[:80]
+    out["events"] = cdp.events[:400]
     for event in out["events"]:
         print("EVENT", event, file=sys.stderr, flush=True)
     print(json.dumps(out))

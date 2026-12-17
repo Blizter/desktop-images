@@ -52,13 +52,13 @@ explicitly.
 
 ## NixOS build (work in progress)
 
-The W0 NixOS spike is beside the existing Dockerfile/mkosi path; it does not replace or change it.
-It has no desktop, Kyber, Xfce, CI, or release publishing yet. The first Linux builder run produced
-the spike qcow2 and metadata; no NixOS image has booted on a hypervisor yet. The flake pins
-`nixos-26.11` and exports:
+The NixOS build is beside the existing Dockerfile/mkosi path; it does not replace or change it.
+It has no CI or release publishing yet (below, the office desktop's section says what a release needs).
+The office image has been built and tested in VMs (`nixosTest`, QEMU/KVM) only: it has not been
+imported into Incus or booted on a hypervisor. The flake pins `nixos-26.11` and exports:
 
-- `nixosModules.{appliance, session, image-incus-vm}`;
-- `nixosConfigurations.{spike, nix-builder}`;
+- `nixosModules.{appliance, session, image-incus-vm, kyber, desktop-xfce, device-laptop, apps-office}`;
+- `nixosConfigurations.{spike, office, nix-builder}`;
 - `packages.x86_64-linux.{kyber, kymedia, kynput, kyber-web, kyber-source}` and `overlays.kyber`
   (see "Kyber package" below);
 - `packages.x86_64-linux.spike-vm`, producing `desktop-spike-vm.qcow2`,
@@ -216,12 +216,12 @@ Dockerfile). VLC and libvlcjni are left out (client only), as there.
   generated key tables came out in a different order, so `libkynput.so` and the wasm differed in
   code and in function numbering. The `kyber-source` tarball and the smoke check were not
   rebuilt. `reproduce` can be switched on for these derivations.
-- **Not verified**: the web client in
-  a browser, with Binaryen 133's `wasm-opt` instead of 116 (the module has the wasm magic number and
-  all files are there; nothing loaded it); `kycontroller` serving the page together with a running `kyavserver` (the smoke check serves
-  it with `watchdog = false`, which turns audio and video off; `kyavserver` needs an X server and
-  PulseAudio: the session's job, W1 P3); the Vulkan
-  watermark and every GPU encoder, none used by the session (software x264, `xcb` grab).
+- **Now verified, in the office session's tests** (`session-office`, `browser-office`): `kycontroller`
+  serving the page together with a running `kyavserver` (the session's X display and PulseAudio); the
+  web client in a browser with Binaryen 133's `wasm-opt` instead of 116 (Chromium 158 headless loads the
+  wasm, signs in, streams over WebTransport and shows the desktop). **Not verified**: the Vulkan
+  watermark and every GPU encoder, none used by the session (software x264, `xcb` grab); Firefox and
+  Safari as clients.
 
 #### Build times and size
 
@@ -376,19 +376,20 @@ weekly. The existing images workflow stays unchanged.
 
 ## NixOS office desktop (Xfce, laptop class)
 
-`profiles/office.nix` composes the session contract, `modules/desktop/xfce.nix`,
+`profiles/office.nix` composes the session contract, `modules/desktop/xfce.nix`, `modules/kyber.nix`,
 `modules/device/laptop.nix` and `modules/apps/office.nix`. Outputs: `nixosConfigurations.office`,
-`packages.x86_64-linux.desktop-office-vm` (the Incus artefact), and the checks
-`desktop-office` (a three-VM `nixosTest`, KVM) and `desktop-office-closure` (the closure policy).
+`packages.x86_64-linux.desktop-office-vm` (the Incus artefact), and the checks `desktop-office` (a
+three-VM `nixosTest`: the desktop), `session-office` (two VMs: streaming, keyring, stop and recovery),
+`browser-office` (two VMs: a headless Chromium streams the desktop) and `desktop-office-closure` (the
+closure policy). All need KVM.
 
 - **Desktop:** Xfce 4.20 on Xorg's dummy driver at the device class's size (laptop: 1920x1080,
   `Xft.dpi` 96, 32 px panel), software rendering (llvmpipe), no display manager, no login screen,
-  xfwm4 with its compositor off. One entry point, `windbreak-desktop-session`
-  (`config.windbreak.desktop.sessionCommand`), starts X, a session bus and `xfce4-session` as uid 1000
-  and returns when the session ends. `windbreak-desktop-logout` (`logoutCommand`) asks Xfce to log
-  out. Until P2 replaces the W0 placeholder, the module points the `windbreak-desktop` unit at the
-  entry point (`RuntimeDirectory=windbreak-desktop`; `session.env` there holds `DISPLAY` and the
-  bus address for programs started beside the session).
+  xfwm4 with its compositor off. `windbreak-desktop-session` (`config.windbreak.desktop.sessionCommand`)
+  starts X, a session bus, the keyring and the session-end hook, the services (below) and `xfce4-session`
+  as uid 1000, and returns when the session ends. `windbreak-desktop-logout` (`logoutCommand`) asks Xfce
+  to log out. The `windbreak-desktop` unit runs it (`RuntimeDirectory=windbreak-desktop`; `session.env`
+  there holds `DISPLAY` and the bus address for programs started beside the session).
 - **Panel:** Start (Whisker) menu, then the launchers in this order: Thunar (shown with a folder
   icon), Firefox, Element, Nextcloud, VLC; then the task list, an expanding spacer, the tray and the
   clock at the right edge. Applications: LibreOffice (Writer, Calc, Impress), Firefox ESR (policies of
@@ -407,39 +408,155 @@ weekly. The existing images workflow stays unchanged.
 - **Ending a session is allowed, by design.** A user who logs out (Start menu, or
   `xfce4-session-logout --logout --fast`) ends their own session. A refused shutdown
   (`--halt`, D-Bus `Shutdown`) falls back to the same log-out. The desktop unit then exits and the VM
-  powers off, as the contract says; the operator ends the Session. Measured in the test (shared
-  builder): `--logout` 7.6 s from the request to power-off, `--halt` 7.5 s, `systemctl stop` of the
-  desktop unit (it logs out through `windbreak-desktop-logout`) 7.5 s; earlier runs 6.6 to 20 s.
-- **Unsaved work is lost on a log-out.** Observed, with Writer started inside the session
-  (`SESSION_MANAGER` set) and "Unsaved text" typed into it (modified marker set): the session manager's
-  client list does not grow (5 clients before and after) and the window has no `SM_CLIENT_ID`, so
-  LibreOffice (its gtk3 front end) is **not** an XSMP session client under Xfce and receives no save
-  request. The log-out is not held by any dialog (the VM stops answering within 7 s and powers off),
-  no `~/.config/libreoffice/4/user/backup` exists afterwards, and at the next start of Writer, on the
-  same home disk, there is no Document Recovery window. The text is gone. What the user has is the 10
-  and 1 minute warnings (`notify-send` through xfce4-notifyd) and, if wanted later, a short LibreOffice
-  autosave interval as an image default (not set here). Only Writer was tested.
+  powers off, as the contract says; the operator ends the Session. See "Ending a session" below for
+  what closes first and the times.
 
-### Hooks left for the next packages
+### The streaming session
 
-`windbreak.desktop.hooks.keyring` (P2: runs after the bus is up, before Xfce), `hooks.sessionEnd`
-(P2: the end-of-session warnings), Kyber streaming, PulseAudio's null sink, the clipboard policy and
-the infrastructure DesktopProfile. The design's P3 acceptance "keyring round-trip with `secret-tool`"
-moves to P2. Element shows its "No encryption support" dialog until the keyring exists: the test pins
-that window title behind `EXPECT_ELEMENT_KEYRING_DIALOG`, which P2 must flip.
+The `windbreak-desktop` unit runs, as uid 1000 on a read-only system, in this order: Xorg, the session
+bus, the keyring hook, the session-end hook (detached), the services of `windbreak.desktop.hooks.services`
+(`audio`, `kyber`, `agent`, set by `modules/kyber.nix`) and `xfce4-session`. The session ends when
+`xfce4-session` does, or when X, PulseAudio or Kyber exits (the agent is not one of those: without it the
+operator only stops seeing who is connected). Then the unit exits and the contract powers the VM off.
+
+- **Kyber:** `windbreak-kyber` renders `/tmp/kyber/kyber_config.toml` (mode 700 directory, in the unit's
+  private `/tmp`) from the operator's environment (`KYBER_OIDC_*`, `KYBER_PORT`, `KYBER_DATAPLANE_PORT`,
+  `KYBER_TLS_*`), as `work/start-desktop` did, and runs `kycontroller` from the package with
+  `webclient = <package>/share/kyber/webclient`. Encoder x264, capture `xcb`, `multi_client = false`, basic
+  and JWT logins off, OIDC on, both clipboard directions off. The five guardrails
+  (`windbreak.kyber.{multiClient,basicAuth,jwtAuth,clipboardCopy,clipboardPaste}`) are read-only options: a
+  second definition fails the evaluation. The TLS pair is the operator's (`/run/kyber-tls/tls.{crt,key}`,
+  or `KYBER_TLS_CERT`/`KYBER_TLS_KEY`); **unlike `start-desktop` nothing generates one** (that needs
+  `openssl`, a denied executable): a missing pair stops Kyber and with it the session.
+- **Kyber needs its identity provider at start.** It fetches the realm's keys over https when it starts
+  (`JWKS keys loaded for ...`) and fails without them. In the tests a stand-in realm on
+  `https://localhost:9443` (`checks/fixtures.nix`: a CA, a certificate, a signing key, discovery and key
+  documents, and tokens) serves them; it is not in the image.
+- **Audio:** PulseAudio with `module-null-sink sink_name=desktop rate=48000`, as the container. The test
+  reads the sink at 48000 Hz and its `.monitor` source.
+- **Agent:** `session-agent` as in `work/`, on port 8444: `{"attached": false}` with no client;
+  `{"attached": true, "idle": <s>}` while one is connected (kynputserver is running exactly then).
+- **Ports:** TCP 8443 and 8444 listen from the start. UDP 8443 (Kyber's QUIC data plane) opens when a client
+  signs in. Nothing else listens outside the loopback (tested).
+- **Keyring:** `windbreak.desktop.hooks.keyring` runs gnome-keyring unlocked, with no prompt. It derives a
+  password from `/run/windbreak/keyring/key` (SHAKE-256, hex), starts
+  `gnome-keyring-daemon --foreground --components=secrets --login` with it on stdin, then
+  `gnome-keyring-daemon --start` (after `--login` the daemon waits for it to start its components), and
+  waits for `org.freedesktop.secrets` on the bus. Without the key file nothing starts, and the keyring asks
+  for a password as it always has. The package's own autostart entries (which would run a capability
+  wrapper this image does not have) are hidden. Observed: `secret-tool store` and `lookup` round-trip with
+  no prompt window, the `login` collection is unlocked, and Element starts to its main window with no
+  "No encryption support" dialog. Memory locking is not available (no `cap_ipc_lock` under
+  `NoNewPrivileges`).
+- **Session-end warnings:** `windbreak.desktop.hooks.sessionEnd` is the container's script: 10 and 1 minute
+  before `WINDBREAK_SESSION_END`, a notification that stays until dismissed. Observed: the hook runs with
+  the operator's variable, and with an end 10 minutes 8 seconds away the 10-minute notification arrives
+  about 8 seconds later (read from the session bus with `dbus-monitor`).
+- **Clipboard and viewers:** both clipboard directions are off in the rendered configuration, and a client that
+  asks for the clipboard is told no (the probe, and Chromium: "Requested clipboard forwarding but server did
+  not enable it"). One viewer: `multi_client = false`. Not tested: a second viewer (only the session's own
+  user can sign in at all, and a second login by that user takes the seat over, as the seat-takeover patch
+  says).
+
+#### Who gets in
+
+Tested against the stand-in realm (`POST /session/login?auth=oidc`): refused (401): no token, a token with a
+bad signature, a token of another subject, a token of another audience, an expired token, text that is not
+a token, basic credentials and the JWT backend (both answer "Disabled authentication scheme"). The realm's
+token for the allowed subject opens a session.
+
+#### Ending a session
+
+A stop (`systemctl stop windbreak-desktop`, which the operator does at the idle and maximum-duration
+limits; `KillMode=mixed` sends SIGTERM to the script alone) runs, inside `windbreak.session.stopBudget`
+(25 s; the unit's own timeout, 60 s, is the backstop):
+
+1. a notification: "This desktop is closing now";
+2. `org.xfce.Session.Manager.Checkpoint` (best effort, 3 s): accepted; no effect was observed on Writer,
+   Firefox or Element;
+3. the log-out (`xfce4-session-logout --logout --fast`), and up to 8 s for `xfce4-session` to end: clients
+   that are XSMP session clients are asked to save here;
+4. SIGTERM to every other process of the unit that is not X, the bus, a service, a daemon a hook asked to
+   keep (`$WINDBREAK_KEEP_PIDS`: the keyring) or named in `windbreak.desktop.keepOnStop` (the settings
+   services and the notification daemon), then up to 12 s for them to exit. Each is logged;
+5. SIGTERM to the services, to the keyring, to the bus and X; then a sweep of what is left (a hook's
+   sleeping child, which `KillMode=mixed` would wait for until the unit's timeout), then the marker
+   `~/.local/state/windbreak/clean-stop` (the time), written only when every application exited on SIGTERM
+   in time. The next session removes it when it starts.
+
+The menu's log-out takes the same steps from 4 on (step 3 is Xfce's own). Every wait is bounded by the stop
+budget; what remains is killed by the unit. Observed in the test (shared builder, KVM): Writer, Firefox,
+Element and Nextcloud open, `systemctl stop`: the session was down 11 to 12 s after the request, the VM
+off 17.9 to 18.9 s after it, and every process had exited on SIGTERM (none logged as "still running");
+the menu's log-out with Writer open: down 2 s, VM off 6.6 to 7.0 s. Before the stop sequence existed
+(`KillMode=mixed` alone) Firefox and Element got only SIGKILL.
+
+#### Unsaved work
+
+Observed in P3: LibreOffice Writer is not a session-manager client under Xfce, gets no save request at
+log-out, and left no recovery copy. Two changes, tested together (`checks/session.nix`, on both ends):
+
+- **AutoRecovery every minute** (`windbreak.apps.office.autoSaveMinutes`, default 1): the image merges
+  `AutoSave/Enabled=true` and `AutoSave/TimeIntervall=1` into the home's `registrymodifications.xcu` at each
+  start, adding what the profile lacks and leaving what the user (or LibreOffice) already set. Observed:
+  with text typed and a minute waited, `backup/untitled_001.odt` exists (9.5 KB).
+- **Stop sequence:** step 4 above gives Writer a SIGTERM and time to exit.
+
+What a user gets back, tested after the menu's log-out and after `systemctl stop`, each with unsaved text in
+a new Writer document: at the next start the **Document Recovery** window offers "Untitled 1", "Recover
+Selected" opens it, and it holds the text typed **before the last autosave**. The text typed after it
+(here about ten seconds before the end) is **lost**: SIGTERM did not trigger a save (the backup file kept its
+earlier time). So: at most the last minute of typing in Writer. **Still lost:** that minute; unsaved work in
+other applications (only Writer was tested; Firefox and Element exit on SIGTERM and keep what they keep
+themselves); a document the user never changed since the last autosave is not affected. The
+text is recovered, not saved: the user must save it.
+
+#### Tests
+
+| Check | What it runs | Result at its commit |
+|---|---|---|
+| `session-office` | two VMs: Kyber config and https with the operator's certificate; sign-in matrix; listeners; PulseAudio; keyring; session-end hook; a headless client (`checks/kyber_probe.py`) over WebSocket for 12 s; the QUIC listener; menu log-out and `systemctl stop` with unsaved Writer text; recovery after reboot; the orderly-stop marker | see the pull request |
+| `browser-office` | a second VM with headless Chromium opens the web client with the realm's token and streams | see the pull request |
+| `desktop-office` | the P3 checks, Element without the keyring dialog, stop sequence timing | see the pull request |
+
+`kyber_probe.py` is a headless client for Kyber's WebSocket transport (login, control plane, `start_session`,
+`/websocket/video` and `/audio`). What it showed, 12 s: 632 video messages, 548 KB (365 kbit/s on a nearly
+still screen), H.264 in Annex B with SPS, PPS and IDR units; 529 audio messages (Opus; silence, 5 kbit/s);
+the agent answered `attached: true` while it was connected and `attached: false` after it logged out.
+
+`browser-office`: Chromium 158 headless on a second VM opens `https://<desktop>:8443/webclient/#kyber=<token>`
+(the portal's hand-off). It loads Kyber's wasm (built with Binaryen 133's `wasm-opt`: the module compiles and
+runs), supports H.264 through WebCodecs, signs in, connects the control plane, starts a session over
+WebTransport (QUIC, UDP 8443) and reaches the page's status `Streaming` with a 1920x1080 canvas. The test
+compares the browser's picture with the X screen (normalised RMSE); the screenshots are in the pull request.
+The browser reaches the desktop by its IPv4 address: the test network is dual-stack, Kyber's data plane
+listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was refused.
+
+### What the next packages need
+
+- **Infrastructure (P5):** the images map and DesktopProfile `office` (`spec.image` ghcr). The operator must
+  set `WINDBREAK_SESSION_END`, `KYBER_OIDC_*`, the TLS pair and the keyring key as for `work`. **A
+  `KYBER_DATAPLANE_PORT` other than 8443 is not reachable:** Kyber listens on that UDP port, the NixOS
+  firewall opens UDP 8443 only (`modules/appliance.nix`). Today `work`'s profile sets it; either the profile
+  leaves it unset for `office`, or the firewall learns the port.
+- **Release:** the qcow2 is 2.40 GiB, above GitHub's 2 GiB asset limit. The design's fallback is
+  `oras push ghcr.io/blizter/desktop-office-vm:<version>` with the qcow2 and the metadata tarball as layers,
+  and `oras pull` in the infrastructure pipeline, with both sha256 files checked. The image module and this
+  README must say that the release has no qcow2 asset when it is over the limit, and where it is instead.
 
 ### Known limits
 
 - **The image is not free of network-capable programs.** The network fence is the control, not the
-  package list. In the image's toplevel (`sw/bin`, 845 programs): `nextcloudcmd`, `vlc`/`cvlc`, `dig`,
+  package list. In the image's toplevel (`sw/bin`, 845 programs at P3): `nextcloudcmd`, `vlc`/`cvlc`, `dig`,
   `host`, `nslookup`, `ping`, `ip`, `bash`/`sh`. In the closure, reachable by store path:
   `python3`, `perl` and libwww-perl's `lwp-request` and `lwp-download` (kept off the deny list: cutting
   libwww-perl out of xdg-utils needed overrides of XML::Parser and XML::Twig that broke xdg-utils'
-  build, and perl stays anyway), and `gio`. The deny list (`modules/appliance.nix`) now also holds
+  build, and perl stays anyway), and `gio`. The deny list (`modules/appliance.nix`) also holds
   `rsync`, `git`, `smbclient`, `rpcclient` and `openssl`; the closure passes it after VLC is built
   without samba and libbluray's JRE (`desktop-office-closure`: none of the denied executables, no
   terminal emulator). The test logs these names (`REACHABLE`), counted in the image's toplevel and its
-  closure, not in the test VM.
+  closure, not in the test VM. Kyber, PulseAudio, gnome-keyring and xprintidle add no denied executable
+  (the same check, at the head of this branch).
 - **A user can bind a key to a command (xfconf 4.20).** xfconf locks the properties a system file
   defines, not new ones. The test creates `/commands/custom/<Super>t` as uid 1000 through the
   session bus, presses the key, and the command runs (`KNOWN-LIMIT` lines in the log). Accepted: the
@@ -460,25 +577,17 @@ that window title behind `EXPECT_ELEMENT_KEYRING_DIALOG`, which P2 must flip.
   `<QFileInfo>`); `modules/apps/office.nix` adds the include. Remove that when nixpkgs builds it.
 - Evince kept a store reference to `appstream` and through it to ImageMagick's `curl`; the module
   removes the reference (nothing uses it), so the closure has no `curl`.
-- Applications were tested only as far as "starts and shows a window" (plus Writer's log-out above).
-  A new LibreOffice profile no longer shows its Welcome dialog (`ooSetupLastVersion` in the profile
-  defaults; the test records whether it appears).
+- Applications were tested only as far as "starts and shows a window" (plus Writer's recovery above, and
+  Element's main window). A new LibreOffice profile no longer shows its Welcome dialog (`ooSetupLastVersion`
+  in the profile defaults; the test records whether it appears).
+- Sound: only that the null sink and its monitor exist at 48 kHz, and that Kyber's audio stream delivers
+  Opus packets (silence). Not heard.
+- Input: a client's keyboard and pointer reach X through XTEST; the probe starts the input service but sends
+  no input. The web client's input in the browser test is not exercised either.
+- Kyber stops with the session if its identity provider cannot be reached at start.
+- Not tested: `KYBER_DATAPLANE_PORT`, a reconnect or seat takeover, real GPU-less frame rates at load, touch.
 
-### Measurements (builder VM, `nix-builder`, shared with other builds; test VM 4 vCPU, KVM)
-
-| | |
-|---|---|
-| Image (`desktop-office-vm.qcow2`, zstd) | 2.32 GiB (2,493,513,728 bytes); 2.45 GiB before the VLC and xfce4-settings cuts |
-| Closure of the system (`nix path-info -S`, 964 store paths) | 6.3 GiB (uncompressed NAR) |
-| Idle memory after 60 s, panel and Nextcloud only | 500 to 571 MiB used of 5923 MiB (`free -m`); `top`: every process at 0 %; vmstat 99 % idle; load average 0.4 to 1.0 in the runs |
-| With Writer, Firefox, Evince and Element open | 1234 MiB used |
-| Boot to the panel (test VM) | 52 to 102 s; to a complete session 58 to 104 s |
-| Closure policy (`desktop-office-closure`) | none of the denied executables, no terminal emulator |
-
-The biggest closures: LibreOffice 2.7 GiB, Element 1.7 GiB (Electron), Firefox 1.5 GiB. `mate-panel`
-(through xfce4-settings' xapp) is gone from the closure; KDE's `kio` still comes in through the
-Nextcloud client. The qcow2 is above 2 GiB, the limit the design assumes for release assets (risk 8
-there); the release path will change.
+@@MEASUREMENTS@@
 
 ## Licence
 

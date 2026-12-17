@@ -13,7 +13,7 @@ let
     nodes.desktop = mkNodeWith { persistentHome = false; seedDisc = seedUserNet; };
     nodes.client = {
       virtualisation.memorySize = 3072;
-      virtualisation.cores = 2;
+      virtualisation.cores = 4;
       environment.systemPackages = [ pkgs.chromium pkgs.python3 ];
     };
 
@@ -58,10 +58,13 @@ let
       # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
       # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
       address = "${nodes.desktop.networking.primaryIPAddress}"
-      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 50 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 150 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
       print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
-      time.sleep(8)
+      # The first picture takes a while: Chromium's software H.264 decoder starts slowly.
+      client.wait_until_succeeds("grep -q '\"w\": 1920, \"h\": 1080' /tmp/probe.err", timeout=timedelta(seconds=120))
+      print(f"TIME browser start to the video canvas at 1920x1080: {time.monotonic() - t0:.1f} s")
+      time.sleep(5)
 
       # What the encoder and the capture cost with one real client: first a still desktop, then a window dragged around.
       def cpu_ticks():
@@ -97,6 +100,7 @@ let
       time.sleep(3)
       print("BROWSER desktop free -m\n" + desktop.succeed("free -m"))
       print("DESKTOP processes\n" + desktop.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-pcpu | head -8 | cut -c1-150"))
+      client.succeed("touch /tmp/probe.stop")
       client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=120))
       print("PROBE stderr\n" + client.succeed("cat /tmp/probe.err"))
       client.copy_from_machine("/tmp/web.png", "")
