@@ -108,6 +108,8 @@ let
       time.sleep(3)
       print("BROWSER desktop free -m\n" + desktop.succeed("free -m"))
       print("DESKTOP processes\n" + desktop.succeed("ps -eo pid,pcpu,etimes,cputime,rss,args --sort=-pcpu | head -8 | cut -c1-150"))
+      # The X screen at the moment the browser takes its picture.
+      desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
       client.succeed("touch /tmp/probe.stop")
       client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=180))
       print("PROBE stderr\n" + client.succeed("grep -a -v EVENT /tmp/probe.err | tail -5 | cut -c1-300"))
@@ -128,11 +130,12 @@ let
       check("the client's request for the clipboard is refused by the server", "Requested clipboard forwarding but server did not enable it" in events)
       check("no streaming error reached the console", "Streaming start failed" not in events and "ControlError" not in events, events[-600:])
 
+      print("BROWSER events (last 40)\n" + "\n".join(probe["events"][-40:]))
       if have_shot:
-        desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
         desktop.copy_from_machine("/run/windbreak-desktop/real.xwd", "")
         subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/real.xwd", f"{out}/desktop.png"], check=True)
         os.remove(f"{out}/real.xwd")
+        subprocess.run(["cp", f"{out}/desktop.png", "/build/screens/"], check=False)
         # What the browser shows against what X shows: the video part of the page (the page letterboxes the
         # 16:9 picture in the middle of its window), scaled to the screen's size.
         width, height = [int(value) for value in subprocess.run(
