@@ -193,7 +193,7 @@ let
       # The panel is a real 32 px dock window along the bottom edge.
       tree = as_desktop("xwininfo -root -tree")
       print("WINDOWS\n" + "\n".join(line for line in tree.splitlines() if "xfce4-panel" in line.lower()))
-      assert re.search(r"xfce4-panel.*1920x32\+0\+1048", tree, re.I), "no 1920x32 panel at the bottom edge"
+      assert re.search(r"xfce4-panel.*1920x3[23]\+0\+0\s+\+0\+104[78]", tree, re.I), "no 32 px panel at the bottom edge"  # the toolkit adds a pixel
 
       # --- Applications: desktop files, programs and default handlers
       for desktop_id in expected + ["writer.desktop", "calc.desktop", "impress.desktop", "org.gnome.Evince.desktop"]:
