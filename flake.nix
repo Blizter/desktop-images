@@ -84,6 +84,8 @@
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
       packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
+      packages.x86_64-linux.stall-b-ws = stall.stall-b-ws;
       packages.x86_64-linux.stall-b = stall.stall-b;
       packages.x86_64-linux.debian-compare = (import ./checks/debian-compare.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).debian-compare;
       packages.x86_64-linux.kymedia = kyberParts.kymedia;

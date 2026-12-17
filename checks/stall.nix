@@ -35,7 +35,7 @@ let
         address = "${nodes.desktop.networking.primaryIPAddress}"
         token = open("${idp}/token").read().strip()
         results = []
-        KEY = r"config packet|Session started|Start Kymux|Start video|Start audio|Start Audio|Start Video|Last client|frame=   0 |Connection received|libx264 - profile|Encoder initialized|kyavserver - Using|Start Inputservice|ERROR|WARN"
+        KEY = r"config packet|Session started|Start Kymux|Start video|Start audio|Start Audio|Start Video|Last client|frame=   0 |Connection received|libx264 - profile|Encoder initialized|kyavserver - Using|Start Inputservice|ERROR|WARN|kycom::connection|packet sink - connect|register_io_cb|Start screen grab|Start audio grab|Using XCB|PulseAudio connection|Connecting to PulseAudio|drm_card"
 
         start_all()
         for index in range(${toString iterations}):
@@ -90,6 +90,10 @@ let
     };
 in
 {
-  stall-a = mk { name = "stall-a"; iterations = 10; cycles = 5; };
-  stall-b = mk { name = "stall-b"; iterations = 10; cycles = 5; desktopCores = 6; clientCores = 2; };
+  # Server side only: WebSocket sessions on one boot, no browser.
+  stall-a-ws = mk { name = "stall-a-ws"; iterations = 2; browser = false; cycles = 40; };
+  stall-b-ws = mk { name = "stall-b-ws"; iterations = 2; browser = false; cycles = 40; desktopCores = 6; };
+  # A cold browser session per boot.
+  stall-a = mk { name = "stall-a"; iterations = 10; cycles = 0; };
+  stall-b = mk { name = "stall-b"; iterations = 10; cycles = 0; desktopCores = 6; clientCores = 2; };
 }
