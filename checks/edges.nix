@@ -221,8 +221,27 @@ let
           assert "moved to" in journal, journal
     '';
   };
+  # Investigation: Kyber fetches the identity provider's keys at every start; restart the desktop many
+  # times and see whether one fetch ever fails (it would power the VM off).
+  idpStress = pkgs.testers.nixosTest {
+    name = "windbreak-idp-stress";
+    nodes.desktop = mkNodeWith { persistentHome = false; memory = 4096; cores = 2; seedDisc = seedFor "stress-seed" "" true; };
+    testScript = ''
+      from datetime import timedelta
+      import time
+      start_all()
+      desktop.wait_for_unit("windbreak-desktop.service")
+      desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=180))
+      for n in range(1, 31):
+          desktop.succeed("systemctl restart windbreak-desktop.service")
+          desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=120))
+          print(f"STRESS restart {n}: Kyber is serving")
+      print("STRESS done: 30 of 30")
+    '';
+  };
 in
 {
+  idp-stress = idpStress;
   session-xcu = xcu;
   session-failclosed = failclosed;
   session-dataplane = dataplane;

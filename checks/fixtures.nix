@@ -179,14 +179,25 @@ let
     import http.server, ssl, sys
     root = sys.argv[1]
     class Handler(http.server.SimpleHTTPRequestHandler):
+        # HTTP/1.1 with Content-Length: the connection stays open until the client closes it, as a real
+        # provider's does. (HTTP/1.0 made this server close every connection itself.)
+        protocol_version = "HTTP/1.1"
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=root + "/www", **kwargs)
+        def setup(self):
+            # The handshake happens here, in the connection's own thread: a peer that connects and says
+            # nothing must not block the accept loop.
+            self.request.settimeout(10)
+            self.request.do_handshake()
+            super().setup()
         def guess_type(self, path):
             return "application/json"
     class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
         def shutdown_request(self, request):
-            # TLS close_notify before the socket closes: Kyber's key fetch fails without it.
+            # Send TLS close_notify before the socket closes: Kyber's key fetch fails without it.
             try:
+                request.settimeout(2)
                 request.unwrap()
             except Exception:
                 pass
@@ -194,7 +205,7 @@ let
     server = Server(("127.0.0.1", 9443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(root + "/server.crt", root + "/server.key")
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     server.serve_forever()
   '';
 in
