@@ -87,10 +87,18 @@ kysdk_url = "https://gitlab.com/kyber/core/kysdk.git"
 kysdk = work / "kysdk"
 root = {"name": "kysdk", "path": ".", "url": kysdk_url, "rev": os.environ["KYSDK_COMMIT_PIN"]}
 git.append(root)
-for path, url, commit in submodules(kysdk, kysdk_url):
-    git.append({"name": path, "path": path, "url": url, "rev": commit})
-    for sub, suburl, subcommit in submodules(kysdk / path, url):
-        git.append({"name": f"{path}/{sub}", "path": f"{path}/{sub}", "url": suburl, "rev": subcommit})
+
+
+def walk(repo, repo_url, prefix):
+    for path, url, commit in submodules(repo, repo_url):
+        name = f"{prefix}{path}"
+        git.append({"name": name, "path": name, "url": url, "rev": commit})
+        # a submodule that was not initialised has no checkout: nothing to walk
+        if (repo / path / ".gitmodules").exists():
+            walk(repo / path, url, f"{name}/")
+
+
+walk(kysdk, kysdk_url, "")
 
 web = {
     "name": "kyber-web",

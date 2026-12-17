@@ -76,6 +76,13 @@
       "hash": "sha256-JPH584FiTT3fA9NSdl+jEr7OFp2SWpU+YHe1+m5H5L0="
     },
     {
+      "name": "kynput/external/rust-sdl2/sdl2-sys/SDL",
+      "path": "kynput/external/rust-sdl2/sdl2-sys/SDL",
+      "url": "https://github.com/libsdl-org/SDL",
+      "rev": "a1e992b110b9adf3305a5ebb5514f0e970f7911e",
+      "hash": "sha256-DPy9afA9G0g+CrnC05XhWrTJLpKtCX+5duHRPbHf27k="
+    },
+    {
       "name": "kynput/external/vigem-client",
       "path": "kynput/external/vigem-client",
       "url": "https://gitlab.com/kyber/deps/vigem-client.git",

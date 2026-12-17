@@ -52,9 +52,9 @@ git -C "$work/kysdk" checkout -q FETCH_HEAD
 for m in kyctl kymedia kymux kynput kyutil; do
 	git -C "$work/kysdk" submodule update --init --depth 1 "$m"
 done
-git -C "$work/kysdk/kymedia" submodule update --init --depth 1 \
+git -C "$work/kysdk/kymedia" submodule update --init --recursive --depth 1 \
 	subprojects/txproto subprojects/vlc-rs subprojects/libavconv
-git -C "$work/kysdk/kynput" submodule update --init --depth 1
+git -C "$work/kysdk/kynput" submodule update --init --recursive --depth 1
 git init -q "$work/kyber-web"
 git -C "$work/kyber-web" remote add origin https://gitlab.com/kyber/apps/kyber-web.git
 git -C "$work/kyber-web" fetch -q --depth 1 "https://gitlab.com/kyber/apps/kyber-web.git" "$web_commit"
