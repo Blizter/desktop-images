@@ -105,6 +105,7 @@
       packages.x86_64-linux.kyber = kyberParts.kyber;
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
+      packages.x86_64-linux.kyber-reconnect-probe = (import ./checks/reconnect.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).kyber-reconnect;
       packages.x86_64-linux.stall-a = stall.stall-a;
       packages.x86_64-linux.kyber-hang-probe = hang.kyber-hang-probe;
       packages.x86_64-linux.kyber-hang-probe-gdb = hang.kyber-hang-probe-gdb;
