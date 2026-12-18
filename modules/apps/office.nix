@@ -57,6 +57,10 @@ let
     libbluray-full = pkgs.libbluray;
   };
   libreoffice = pkgs.libreoffice;
+  xcuDefaults = pkgs.runCommand "windbreak-xcu-defaults" { } ''
+    install -D -m755 ${../../pkgs/windbreak-session/windbreak-xcu-defaults} $out/bin/windbreak-xcu-defaults
+    substituteInPlace $out/bin/windbreak-xcu-defaults --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3'
+  '';
   officeFiles = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" = "writer.desktop";
     "application/msword" = "writer.desktop";
@@ -72,7 +76,14 @@ let
   };
 in
 {
-  options.windbreak.apps.office.enable = lib.mkEnableOption "the office application set";
+  options.windbreak.apps.office = {
+    enable = lib.mkEnableOption "the office application set";
+    autoSaveMinutes = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1;
+      description = "LibreOffice's AutoRecovery interval, in minutes: what a user can lose of a document they never saved.";
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     # The taskbar order the owner fixed: file manager, Firefox, Element, Nextcloud, VLC.
@@ -117,15 +128,20 @@ in
 
     # No tip of the day and no OpenCL, on a home that has no profile yet. The "Welcome to LibreOffice!"
     # dialog of a new profile is NOT suppressed by these keys (observed): README, known limits.
-    windbreak.desktop.homeDefaults.".config/libreoffice/4/user/registrymodifications.xcu" = pkgs.writeText "registrymodifications.xcu" ''
-      <?xml version="1.0" encoding="UTF-8"?>
-      <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-      <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
-      <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
-      <item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
-      <item oor:path="/org.openoffice.Setup/Product"><prop oor:name="ooSetupLastVersion" oor:op="fuse"><value>${lib.versions.majorMinor libreoffice.version}</value></prop></item>
-      <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseOpenCL" oor:op="fuse"><value>false</value></prop></item>
-      </oor:items>
+    # AutoRecovery on, every minute: a document that is open and changed has a recovery copy in the
+    # profile (`backup/`) at most a minute old, which the Document Recovery window offers at the
+    # next start. Nothing else saves a Writer that is not a session-manager client when the session
+    # ends (README, "Unsaved work"). The merge adds what a profile lacks and leaves the user's own
+    # choices, so a home from an older image gets it too.
+    windbreak.desktop.hooks.preStart = ''
+      ${xcuDefaults}/bin/windbreak-xcu-defaults "$HOME/.config/libreoffice/4/user/registrymodifications.xcu" \
+        /org.openoffice.Office.Common/Misc:FirstRun=false \
+        /org.openoffice.Office.Common/Misc:ShowTipOfTheDay=false \
+        /org.openoffice.Setup/Office:ooSetupInstCompleted=true \
+        /org.openoffice.Setup/Product:ooSetupLastVersion=${lib.versions.majorMinor libreoffice.version} \
+        /org.openoffice.Office.Common/Misc:UseOpenCL=false \
+        /org.openoffice.Office.Recovery/AutoSave:Enabled=true \
+        /org.openoffice.Office.Recovery/AutoSave:TimeIntervall=${toString cfg.autoSaveMinutes}
     '';
 
     environment.systemPackages = [

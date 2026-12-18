@@ -13,6 +13,7 @@
         "aarch64-darwin"
       ];
       spike = self.nixosConfigurations.spike;
+      stall = import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
       kyberParts =
         (import nixpkgs {
           system = "x86_64-linux";
@@ -38,6 +39,10 @@
         session = import ./modules/session;
         image-incus-vm = import ./modules/image/incus-vm.nix;
         desktop-xfce = import ./modules/desktop/xfce.nix;
+        kyber = {
+          imports = [ ./modules/kyber.nix ];
+          windbreak.kyber.package = lib.mkDefault kyberParts.kyber;
+        };
         device-laptop = import ./modules/device/laptop.nix;
         apps-office = import ./modules/apps/office.nix;
       };
@@ -60,9 +65,30 @@
             session
             image-incus-vm
             desktop-xfce
+            kyber
             device-laptop
             apps-office
             ./profiles/office.nix
+          ];
+        };
+
+        # The office image plus the stand-in identity provider's CA: for debian-compare, which boots both
+        # images under the same runner and the same settings disc (investigation only, never released).
+        office-idp-test = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = with self.nixosModules; [
+            appliance
+            session
+            image-incus-vm
+            desktop-xfce
+            kyber
+            device-laptop
+            apps-office
+            ./profiles/office.nix
+            ({ lib, ... }: {
+              security.pki.certificateFiles = [ "${(import ./checks/fixtures.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; }).mkIdp { host = "10.0.2.2"; ip = "10.0.2.2"; }}/ca.crt" ];
+              windbreak.image.name = lib.mkForce "desktop-office-idp-test-vm";
+            })
           ];
         };
 
@@ -74,7 +100,18 @@
 
       packages.x86_64-linux.spike-vm = spike.config.system.build.incusVmImage;
       packages.x86_64-linux.desktop-office-vm = self.nixosConfigurations.office.config.system.build.incusVmImage;
+      packages.x86_64-linux.office-idp-test-vm = self.nixosConfigurations.office-idp-test.config.system.build.incusVmImage;
       packages.x86_64-linux.kyber = kyberParts.kyber;
+      # Tests that are not gates (they are not stable, or they investigate): built on request.
+      packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
+      packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.idp-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).idp-stress;
+      packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
+      packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
+      packages.x86_64-linux.stall-b-ws = stall.stall-b-ws;
+      packages.x86_64-linux.stall-a-ws-active = stall.stall-a-ws-active;
+      packages.x86_64-linux.stall-b = stall.stall-b;
+      packages.x86_64-linux.debian-compare = (import ./checks/debian-compare.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).debian-compare;
       packages.x86_64-linux.kymedia = kyberParts.kymedia;
       packages.x86_64-linux.kynput = kyberParts.kynput;
       packages.x86_64-linux.kyber-web = kyberParts.kyber-web;
@@ -121,6 +158,8 @@
             }).kyberScope.smoke;
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
+        // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
+        // lib.optionalAttrs (system == "x86_64-linux") (removeAttrs (import ./checks/edges.nix { inherit self pkgs; }) [ "idp-stress" ])
       );
     };
 }

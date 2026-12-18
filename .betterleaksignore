@@ -1,0 +1,7 @@
+# Two false positives in the history of this repository (generic-password), commit deb651d, checks/session.nix.
+# They are test fixtures, not credentials: an `admin:admin` basic login that the test expects Kyber to refuse,
+# and the URL queries `?auth=basic` / `?auth=jwt` of the login endpoint. The file no longer has these lines;
+# history cannot be changed, so the findings are listed here by fingerprint.
+deb651d5c5e010e8bb9ff2a7d39e25d7791019c7:checks/session.nix:generic-password:233
+deb651d5c5e010e8bb9ff2a7d39e25d7791019c7:checks/session.nix:generic-password:234
+083cba3998741275408b070debc28217282c52e6:checks/session.nix:generic-password:350

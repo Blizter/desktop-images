@@ -95,6 +95,8 @@
     services.resolved.settings.Resolve = {
       LLMNR = "no";
       MulticastDNS = "no";
+      # No public resolvers built into systemd (1.1.1.1, 8.8.8.8, ...): only what the operator gives.
+      FallbackDNS = [ ];
     };
     networking.firewall.allowedTCPPorts = [
       8443
