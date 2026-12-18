@@ -1,0 +1,42 @@
+txproto: signal a dependency under the event's lock (lost wake-up).
+
+What it fixes: sp_eventlist_dispatch() signals a dependency by setting event->dep_done and
+broadcasting event->cond WITHOUT event->lock, while the waiter (the same function, a few lines
+further down, and sp_event_unref_await) tests dep_done and enters pthread_cond_wait() holding it.
+A signal that lands between the waiter's test and its wait is lost for good: the commit thread
+sleeps forever in pthread_cond_wait with dep_done already 1, the START of the filter (or of the
+packet sink) never returns, and the session's video (or audio) pipeline is never built: the
+client gets no picture (or no sound) and nothing is logged. The window is wide because sp_log()
+(it takes the logging mutexes) sits between the test and the wait, and the thread to be waited
+for has just been created by the same commit.
+
+Applies to: txproto 7f84b9e (kymedia/subprojects/txproto in Kyber 0.29.0), src/utils.c.
+
+Measured: 150 sessions over Kyber's WebSocket transport, software x264, X11 capture, one VM:
+stock 24 sessions without video (and 9 without audio); with this patch 0 (and 0).
+
+Upstream: not fixed as of Kyber 0.30.0 (txproto d0fac6a, src/utils.c unchanged). txproto commit
+d2fd389 ("events: reduce chance of race condition") only swapped the two lines below.
+
+Drop it when: a Kyber release pins a txproto whose sp_eventlist_dispatch() sets dep_done and
+broadcasts under event->lock (or waits on an atomic), then delete this file from work/patches and
+pkgs/kyber/patches, and the apply steps in work/Dockerfile and pkgs/kyber/kymedia.nix.
+
+diff --git a/src/utils.c b/src/utils.c
+index c2dd686..f23eda7 100644
+--- a/src/utils.c
++++ b/src/utils.c
+@@ -668,8 +668,13 @@ int sp_eventlist_dispatch(void *ctx, SPBufferList *list, SPEventType type, void
+             av_free(fstr);
+ 
+             if (!expired) {
++                /* dependency signal under event->lock: the waiter tests dep_done and enters
++                 * pthread_cond_wait holding it. Set the flag and wake it under the same lock,
++                 * or the wake-up can fall between its test and its wait and is lost. */
++                pthread_mutex_lock(event->lock);
+                 event->dep_done = 1;
+                 pthread_cond_broadcast(&event->cond);
++                pthread_mutex_unlock(event->lock);
+             }
+ 
+             av_buffer_unref(&list->entries[i]);

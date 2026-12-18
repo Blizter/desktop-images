@@ -13,6 +13,7 @@
   fetchurl,
   rustPlatform,
   src,
+  patches,
   sources,
   version,
   fetchRepo,
@@ -151,8 +152,14 @@ stdenv.mkDerivation {
     PYTHONPATH = "${python}/${python.sitePackages}";
   };
 
+  # work/patches/txproto-lost-wakeup.patch: txproto (a subproject of kymedia, built by meson from
+  # this tree) signals a dependency under the event's lock. --fuzz=0 and the grep make a Kyber
+  # bump that moves the code fail here instead of silently dropping the fix.
   postPatch = ''
     patchShebangs kymedia
+    patch --fuzz=0 -d kymedia/subprojects/txproto -p1 < ${patches.txproto}
+    grep -q 'dependency signal under event->lock' kymedia/subprojects/txproto/src/utils.c
+    echo "kymedia: txproto-lost-wakeup.patch applied"
   '';
 
   buildPhase = ''
@@ -200,6 +207,11 @@ stdenv.mkDerivation {
     AVCONV_INCLUDE_DIR=$out/include AVCONV_LIB_DIR=$out/lib \
       cargo build -p kyavserver --release
     install -D target/release/kyavserver $out/bin/kyavserver
+
+    # What the smoke check asserts: the patched txproto source is what was compiled.
+    mkdir -p $out/share/kymedia
+    echo "txproto-lost-wakeup.patch applied; txproto src/utils.c sha256 $(sha256sum subprojects/txproto/src/utils.c | cut -d' ' -f1)" \
+      > $out/share/kymedia/patches-applied
 
     # Only what runs, as the Dockerfile left it: no headers, pkg-config files or static libraries.
     # (The zlib wrap's lib64 is merged first; nixpkgs' fixup cannot merge a non-empty one.)
