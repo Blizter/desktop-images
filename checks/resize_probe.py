@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Drive a headless Chromium (DevTools protocol) on Kyber's web client while the test resizes the
+desktop's X screen, and take commands from the test.
+
+Usage: resize_probe.py URL
+
+Every 0.25 s it prints one JSON sample to stderr: the canvas sizes, the canvas's place in the page,
+and the size changes a MutationObserver saw (with the page's clock). Commands come as JSON lines
+appended to /tmp/probe.cmd; each answer is a JSON line appended to /tmp/probe.ack:
+
+  {"id": 1, "op": "move", "x": 960, "y": 540, "w": 1920, "h": 1080, "click": false}
+      moves the browser's mouse to that desktop pixel (mapped through the canvas's place in the page)
+  {"id": 2, "op": "shot", "path": "/tmp/shot.png"}   a screenshot of the page
+  {"id": 3, "op": "stop"}                            prints the events as JSON on stdout and exits
+
+Chromium must already run with --remote-debugging-port=9222. Standard library only; the DevTools
+client is browser_probe.py's, which must sit beside this file.
+"""
+
+import base64
+import http.client
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from browser_probe import Cdp  # noqa: E402
+
+# Read-only: touching a canvas's context would stop the client from taking it over (offscreen).
+# The client sets the canvas's CSS size on "canvas_resized": that is the moment a user sees the change.
+OBSERVER = """
+window.__probeResizes = [];
+new MutationObserver(() => {
+  const c = document.getElementById('canvas');
+  if (!c) return;
+  const last = window.__probeResizes[window.__probeResizes.length - 1];
+  const now = {w: c.width, h: c.height, css: c.style.width + 'x' + c.style.height};
+  if (!last || last.w !== now.w || last.h !== now.h || last.css !== now.css) {
+    window.__probeResizes.push(Object.assign({t: Date.now()}, now));
+  }
+}).observe(document, {subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'width', 'height']});
+"""
+
+SCRIPT = """
+(() => {
+  const c = document.getElementById('canvas');
+  const r = c ? c.getBoundingClientRect() : null;
+  return JSON.stringify({
+    canvases: [...document.querySelectorAll('canvas')].map(c => ({w: c.width, h: c.height})),
+    rect: r ? [r.left, r.top, r.width, r.height] : null,
+    resizes: (window.__probeResizes || []).slice(-3),
+    text: document.body.innerText.slice(0, 120),
+  });
+})()
+"""
+
+
+def evaluate(cdp, expression):
+    answer = cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
+    value = answer.get("result", {}).get("result", {}).get("value")
+    return json.loads(value) if value else None
+
+
+def run(cdp, command):
+    op = command["op"]
+    if op == "move":
+        page = evaluate(cdp, SCRIPT)
+        left, top, width, height = page["rect"]
+        x = left + (command["x"] + 0.5) * width / command["w"]
+        y = top + (command["y"] + 0.5) * height / command["h"]
+        cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        if command.get("click"):
+            cdp.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+            time.sleep(0.1)
+            cdp.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+        return {"css": [round(x, 1), round(y, 1)], "rect": page["rect"]}
+    if op == "shot":
+        cdp.sock.settimeout(90)
+        try:
+            image = cdp.call("Page.captureScreenshot", format="png")
+            with open(command["path"], "wb") as handle:
+                handle.write(base64.b64decode(image["result"]["data"]))
+            return {"shot": "ok"}
+        except (OSError, EOFError, KeyError) as error:  # a page busy decoding video can be slow to paint
+            return {"shot": f"failed: {error!r}"}
+        finally:
+            cdp.sock.settimeout(60)
+    return {}
+
+
+def main():
+    url = sys.argv[1]
+    connection = http.client.HTTPConnection("127.0.0.1", 9222, timeout=30)
+    connection.request("GET", "/json/list")
+    pages = [page for page in json.loads(connection.getresponse().read()) if page.get("type") == "page"]
+    cdp = Cdp(pages[0]["webSocketDebuggerUrl"].split("9222", 1)[1])
+    for method in ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"]:
+        cdp.call(method)
+    cdp.call("Page.addScriptToEvaluateOnNewDocument", source=OBSERVER)
+    cdp.call("Page.navigate", url=url)
+    done, printed = 0, 0
+    while True:
+        time.sleep(0.25)
+        page = evaluate(cdp, SCRIPT)
+        print(json.dumps({"at": round(time.time(), 3), "page": page}), file=sys.stderr, flush=True)
+        for event in cdp.events[printed:]:
+            print("EVENT", event, file=sys.stderr, flush=True)
+        printed = len(cdp.events)
+        try:
+            with open("/tmp/probe.cmd") as handle:
+                commands = [json.loads(line) for line in handle if line.strip()]
+        except FileNotFoundError:
+            commands = []
+        for command in commands[done:]:
+            done += 1
+            if command["op"] == "stop":
+                print(json.dumps({"events": cdp.events}))
+                return
+            answer = {"id": command["id"], "at": round(time.time(), 3), **run(cdp, command)}
+            with open("/tmp/probe.ack", "a") as handle:
+                handle.write(json.dumps(answer) + "\n")
+
+
+if __name__ == "__main__":
+    main()
