@@ -1,11 +1,13 @@
-# Spike (adaptive resolution, not a gate): does the desktop's X screen resize live while Kyber
-# streams to a browser? The nodes are browser-office-probe's. While a headless Chromium streams, the
-# test resizes the dummy screen with cvt + xrandr (as uid 1000, on the session's DISPLAY) through a
-# sequence of phone, tablet and monitor sizes and, after each step, measures: the size X reports, the
-# time until the page's canvas has the new size, the pointer mapping (the browser's mouse moved to a
-# desktop pixel, read back with xdotool), and that the stream keeps flowing. It then measures CPU and
-# bitrate per size with a window dragged, and tries a live Xfce scale change. Nothing is asserted: the
-# result is the log (lines RESULT, CPU, XFCE, SCALE) and the screenshots in $out.
+# Spike (adaptive resolution, not a gate): can the desktop's X screen change size under Kyber? The
+# nodes are browser-office-probe's; a headless Chromium streams. Kyber 0.29 does not follow a live
+# resize (txproto's filter graph scales new frames back to the first size; earlier runs also saw the
+# stream stall), so the sequence closes the stream, resizes the dummy screen with cvt + xrandr (as
+# uid 1000, on the session's DISPLAY), and opens a new session, through phone, tablet and monitor
+# sizes. After each step: the size X reports, the time until the new page's canvas has the new size,
+# the pointer mapping (the browser's mouse moved to a desktop pixel, read back with xdotool), a click
+# on the Start button, and that the stream keeps flowing. Then CPU and bitrate per size with a window
+# dragged, a live Xfce scale change, and one live resize for the record. Nothing is asserted: the
+# result is the log (lines RESULT, CPU, XFCE, SCALE, REOPEN) and the screenshots in $out.
 { self, pkgs }:
 
 let
@@ -83,7 +85,8 @@ let
           "--remote-debugging-port=9222 --user-data-dir=/tmp/chrome about:blank >/tmp/chromium.log 2>&1 &"
       )
       client.wait_until_succeeds("python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9222/json/version')\"", timeout=timedelta(seconds=120))
-      client.execute(f"python3 /tmp/resize_probe.py 'https://{address}:8443/webclient/#kyber={token}' >/tmp/probe.json 2>/tmp/probe.err &")
+      url = f"https://{address}:8443/webclient/#kyber={token}"
+      client.execute(f"python3 /tmp/resize_probe.py '{url}' >/tmp/probe.json 2>/tmp/probe.err &")
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
 
 
@@ -92,15 +95,15 @@ let
           return json.loads(line) if line else None
 
 
-      def canvas_is(w, h):
+      def canvas_is(w, h, since=0.0):
           sample = last_sample()
-          return bool(sample and sample["page"] and {"w": w, "h": h} in sample["page"]["canvases"])
+          return bool(sample and sample["at"] > since and sample["page"] and {"w": w, "h": h} in sample["page"]["canvases"])
 
 
-      def wait_canvas(w, h, timeout):
+      def wait_canvas(w, h, timeout, since=0.0):
           started = time.monotonic()
           while time.monotonic() - started < timeout:
-              if canvas_is(w, h):
+              if canvas_is(w, h, since):
                   return time.monotonic()
               time.sleep(0.1)
           return None
@@ -119,11 +122,13 @@ let
           command_id[0] += 1
           number = command_id[0]
           client.succeed(f"echo {shlex.quote(json.dumps(dict(id=number, op=op, **fields)))} >>/tmp/probe.cmd")
-          for _ in range(600):
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
               line = client.execute(f"grep -a '\"id\": {number},' /tmp/probe.ack")[1].strip()
               if line:
                   return json.loads(line)
               time.sleep(0.2)
+          print(f"PROBE no answer to {op} in 60 s; its last lines\n" + client.execute("tail -n 5 /tmp/probe.err | cut -c1-300")[1])
           return None
 
 
@@ -241,6 +246,36 @@ let
           return took, ""
 
 
+      def kyber_processes():
+          return desktop.execute("ps -eo pid,etimes,pcpu,comm | grep -i '[k]y'")[1].strip()
+
+
+      def close_stream():
+          """Closes the web client's page; waits until the agent says no client is attached."""
+          started = time.monotonic()
+          probe("open", url="about:blank")
+          try:
+              desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": false'", timeout=timedelta(seconds=30))
+          except Exception:
+              print("CLOSE the agent still says attached after 30 s")
+          print(f"CLOSE stream closed in {time.monotonic() - started:.1f} s")
+
+
+      def reopen(w, h, t0, attempts=3):
+          """Opens the web client again (up to `attempts` times, 30 s each); returns seconds from t0
+          to a canvas of w x h, or None."""
+          for attempt in range(1, attempts + 1):
+              print(f"REOPEN {w}x{h} attempt {attempt}; Kyber processes before\n{kyber_processes()}")
+              answer = probe("open", url=url)
+              # Only samples of the new page count: the old one may still show a canvas of the same size.
+              seen = wait_canvas(w, h, 30, since=answer["at"] + 1.5 if answer else 0.0)
+              if seen is not None:
+                  print(f"REOPEN {w}x{h}: canvas after attempt {attempt}, {seen - t0:.2f} s after t0")
+                  return seen - t0
+              print(f"REOPEN {w}x{h} attempt {attempt} failed; last sample {json.dumps(last_sample())[:300]}")
+          return None
+
+
       def check_pointer(w, h, label):
           ok_all = True
           for px, py in [(w // 2, h // 2), (w - 40, h - 40), (40, 40)]:
@@ -270,6 +305,12 @@ let
               time.sleep(0.5)
 
 
+      check_pointer(1920, 1080, "boot 1920x1080")
+      # Control: open the web client again with no resize. Does a reconnect alone work?
+      mark = journal_mark()
+      latency = reopen(1920, 1080, time.monotonic())
+      result("control (no resize): reopening the web client gives a picture", latency is not None, f"{latency:.2f} s" if latency is not None else "no")
+      print("KYBER log, control reopen\n" + kyber_log(mark)[-5000:])
       sequence = [(1080, 1920), (1920, 1080), (1280, 800), (800, 1280), (2560, 1440), (1920, 1080)]
       since_all = journal_mark()
       for w, h in sequence:
@@ -281,29 +322,35 @@ let
               time.sleep(0.5)
           xfce_state(f"before {label}")
           mark = journal_mark()
+          # Between sessions: the stream is closed while the screen changes (a live resize wedges
+          # Kyber, runs 3 to 5), then the web client opens a new session at the new size.
+          close_stream()
           t0 = time.monotonic()
           took, error = resize(w, h)
           if error:
               result(f"{label}: xrandr sets the size", False, error)
               print("XRANDR after the failure\n" + x("xrandr")[1])
+              reopen(*screen_size(), time.monotonic())
               continue
           got = screen_size()
           result(f"{label}: xrandr sets the size", got == (w, h), f"xrandr reports {got}, the switch took {took:.2f} s")
-          seen = wait_canvas(w, h, 30)
-          latency = None if seen is None else seen - t0
-          result(f"{label}: the canvas follows within 2 s", latency is not None and latency <= 2,
-                 f"{latency:.2f} s from the xrandr call to the probe seeing the canvas" if latency is not None else f"no canvas at {label} in 30 s: {last_sample()}")
-          page = last_sample()
-          print(f"PAGE {label}: {json.dumps(page['page']) if page else None}")
           time.sleep(2)
+          xfce_state(f"after {label}, no stream")
+          latency = reopen(w, h, t0)
+          result(f"{label}: a new session streams at the new size", latency is not None,
+                 f"{latency:.2f} s from the xrandr call to the new page's canvas" if latency is not None else f"none: {last_sample()}")
+          if latency is None:
+              print("UDP sockets\n" + desktop.execute("ss -uanp | grep -E '8443|ky' | cut -c1-200")[1])
+              print(f"KYBER log for {label}\n" + kyber_log(mark)[-5000:])
+              continue
           xfce_state(f"after {label}")
           check_pointer(w, h, label)
           per_second = flowing(w, h)
           print(f"FLOW {label} (tx bytes desktop, rx bytes client, per second): {per_second}")
           result(f"{label}: the stream keeps flowing for 10 s", all(tx > 2000 and rx > 2000 for tx, rx in per_second), f"min {min(t for t, _ in per_second)} B/s")
           screenshots(label)
-          print(f"KYBER log for {label}\n" + kyber_log(mark))
-          x(f"wmctrl -r Nextcloud -e 0,100,100,728,450")
+          print(f"KYBER log for {label} (errors, warnings, sizes)\n" + "\n".join(l for l in kyber_log(mark).splitlines() if re.search(r"(?i)error|warn|config|display update|\d{3,4}x\d{3,4}", l))[-4000:])
+          x("wmctrl -r Nextcloud -e 0,100,100,728,450")
 
       # CPU and bitrate per size, a window dragged for 30 s.
       def cpu_ticks():
@@ -315,9 +362,10 @@ let
           return table
 
       for w, h in [(1080, 1920), (1280, 800), (1920, 1080), (2560, 1440)]:
+          close_stream()
           took, error = resize(w, h)
-          if error or wait_canvas(w, h, 30) is None:
-              print(f"CPU {w}x{h}: skipped ({error or 'canvas did not follow'})")
+          if error or reopen(w, h, time.monotonic()) is None:
+              print(f"CPU {w}x{h}: skipped ({error or 'no canvas of that size after reopening'})")
               continue
           time.sleep(3)
           skipped_before = client.execute("grep -ac 'skipped' /tmp/probe.err")[1].strip()
@@ -331,8 +379,9 @@ let
                 f"console lines with 'skipped' {skipped_before} -> {skipped_after}")
 
       # Live scale change at phone portrait.
+      close_stream()
       took, error = resize(1080, 1920)
-      wait_canvas(1080, 1920, 30)
+      reopen(1080, 1920, time.monotonic())
       for app, command, title in [("Thunar", "thunar", "Thunar|user"), ("Firefox", "firefox", "Firefox|Mozilla")]:
           desktop.execute(f"as-desktop-unit sh -c '{command} >/dev/null 2>&1 &'")
           try:
@@ -370,6 +419,34 @@ let
       print("SCALE windows with a new Thunar\n" + x("wmctrl -lG")[1])
       screenshots("scale2-new-thunar")
       result("1080x1920 at scale 2: the canvas still has the screen's size", canvas_is(1080, 1920))
+
+      # Once more, live (the stream open while X changes size), with what holds the data-plane port.
+      took, error = resize(1920, 1080)
+      reopen(1920, 1080, time.monotonic())
+      print("UDP sockets before the live resize\n" + desktop.execute("ss -uanp | grep -E '8443|ky' | cut -c1-200")[1])
+      mark = journal_mark()
+      t0 = time.monotonic()
+      took, error = resize(1280, 800)
+      seen = wait_canvas(1280, 800, 10)
+      result("live 1920x1080 -> 1280x800: the canvas follows within 2 s", seen is not None and seen - t0 <= 2, "no" if seen is None else f"{seen - t0:.2f} s")
+      live_flow = flowing(1280, 800, 30)
+      print(f"FLOW live 1280x800, 30 s (tx bytes desktop, rx bytes client, per second): {live_flow}")
+      result("live 1280x800: the stream keeps flowing for 30 s", all(tx > 2000 for tx, _ in live_flow), f"tx per second {[t for t, _ in live_flow]}")
+      screenshots("live-1280x800")
+      print(f"KYBER capture errors (BadMatch) after the live resize: {kyber_log(mark).count('Cannot get the image data')}")
+      print("KYBER log, live resize\n" + "\n".join(l for l in kyber_log(mark).splitlines() if "Cannot get the image data" not in l and "Dropping filtered" not in l)[-5000:])
+      print(f"KYBER filtered frames dropped after the live resize: {kyber_log(mark).count('Dropping filtered')}")
+      close_stream()
+      print("UDP sockets after closing the stream\n" + desktop.execute("ss -uanp | grep -E '8443|ky' | cut -c1-200")[1])
+      print("Kyber processes after closing\n" + kyber_processes())
+      latency = reopen(1280, 800, time.monotonic(), attempts=2)
+      result("after a live resize, a new session streams", latency is not None, "no" if latency is None else f"{latency:.2f} s")
+      if latency is None:
+          time.sleep(120)
+          latency = reopen(1280, 800, time.monotonic(), attempts=1)
+          result("after a live resize, a new session streams 2 min later", latency is not None, "no" if latency is None else f"{latency:.2f} s")
+          print("UDP sockets 2 min later\n" + desktop.execute("ss -uanp | grep -E '8443|ky' | cut -c1-200")[1])
+          print("KYBER log, reopen after the live resize\n" + kyber_log(mark)[-3000:])
 
       print("KYBER log over every resize (lines naming a size, a change, an error or a warning)\n" +
             "\n".join(l for l in kyber_log(since_all).splitlines() if re.search(r"(?i)config|resiz|change|error|warn|fail|display|\d{3,4}x\d{3,4}", l)))
