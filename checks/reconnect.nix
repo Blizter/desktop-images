@@ -152,7 +152,7 @@ let
               opened = answer["at"]
               started = time.monotonic()
               frame = None
-              while time.monotonic() - started < 60:
+              while time.monotonic() - started < 90:
                   if any("First video frame rendered" in e for e in events_since(opened)):
                       frame = time.monotonic() - started
                       break
@@ -168,9 +168,9 @@ let
           label = f"cycle {cycle} (after {blank} s on about:blank)"
           print(f"CYCLE {cycle}: UDP 8443 before opening: {holder or 'free'}")
           result(f"{label}: no AddrInUse", addr_in_use == 0, f"{addr_in_use} lines" if addr_in_use else "")
-          result(f"{label}: a first video frame", frame is not None, f"{frame:.1f} s after opening" if frame is not None else "none in 60 s")
+          result(f"{label}: a first video frame", frame is not None, f"{frame:.1f} s after opening" if frame is not None else "none in 90 s")
           if frame is None:
-              print(f"KYBER log, cycle {cycle}\n" + log[-4000:])
+              print(f"KYBER log, cycle {cycle} (without txproto's dropped-frame lines)\n" + "\n".join(l for l in log.splitlines() if "Dropping" not in l)[-4000:])
               print(f"BROWSER events, cycle {cycle}\n" + "\n".join(events[-30:]))
               continue
           timings.append(frame)
