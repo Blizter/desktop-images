@@ -1,8 +1,16 @@
 diff --git a/kynput/src/linux/host_keyboard.rs b/kynput/src/linux/host_keyboard.rs
-index c1ee2e0..b9e5db3 100644
+index c1ee2e0..2947a09 100644
 --- a/kynput/src/linux/host_keyboard.rs
 +++ b/kynput/src/linux/host_keyboard.rs
-@@ -26,6 +26,7 @@ use log::{error, warn};
+@@ -19,6 +19,7 @@
+ // along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ 
+ use std::sync::Arc;
++use std::time::{Duration, Instant};
+ 
+ use evdev_rs::{InputEvent as EvdevEvent, TimeVal, UInputDevice, enums::*};
+ use log::{error, warn};
+@@ -26,16 +27,37 @@ use log::{error, warn};
  use crate::linux::uinput_generated::keyboard::DESC;
  use crate::linux::utils::keycode_convert::scancode_to_keycode;
  use crate::linux::utils::uinput_utils::plug_device;
@@ -10,10 +18,18 @@ index c1ee2e0..b9e5db3 100644
  use crate::pipeline::{InputConsumerHandle, InputHandler};
  use crate::utils::threaded_consumer::{ThreadedConsumer, ThreadedConsumerBackend};
  use crate::{Error, Result};
-@@ -34,8 +35,15 @@ use crate::{
-     InputType, KeyboardKey, Payload,
+ use crate::{
+     InputConsumer, InputDeviceType, InputEvent, InputEventListener, InputEventType, InputPacket,
+-    InputType, KeyboardKey, Payload,
++    InputType, KeyboardKey, Payload, UnicodeInput,
  };
-
+ 
++/// Characters typed as Unicode (a soft keyboard's characters outside the keymap) go
++/// at most 64 a second; at most 128 wait their turn, and the rest are dropped.
++const UNICODE_INTERVAL: Duration = Duration::from_micros(15_625);
++const UNICODE_BACKLOG: u32 = 128;
++const UNICODE_REPORT_EVERY: Duration = Duration::from_secs(10);
++
 +/// Where keys go: a uinput device, or the X server's XTEST extension where the
 +/// kernel offers no uinput.
 +enum Sink {
@@ -24,10 +40,17 @@ index c1ee2e0..b9e5db3 100644
  struct Backend {
 -    device: UInputDevice,
 +    sink: Sink,
++    /// XTEST for Unicode when keys go through uinput.
++    unicode_xtest: Option<XtestSink>,
++    unicode_next: Instant,
++    /// Counts only, never the characters: they may be a password.
++    unicode_dropped: u64,
++    unicode_failed: u64,
++    unicode_reported: Option<Instant>,
      device_name: &'static str,
      listener: Option<Box<dyn InputEventListener + Send>>,
  }
-@@ -45,7 +53,13 @@ impl Backend {
+@@ -45,7 +67,19 @@ impl Backend {
          device_name: &'static str,
          config: HostKeyboardConfig,
      ) -> Result<Box<dyn ThreadedConsumerBackend>> {
@@ -39,22 +62,33 @@ index c1ee2e0..b9e5db3 100644
 +                Sink::Xtest(XtestSink::connect()?)
 +            }
 +        };
-
++        let unicode_xtest = match sink {
++            Sink::Uinput(_) => XtestSink::connect()
++                .map_err(|err| warn!("No XTEST for Unicode input ({err}): it is dropped"))
++                .ok(),
++            Sink::Xtest(_) => None,
++        };
+ 
          if let Some(listener) = &config.listener {
              listener.on_event(&InputEvent {
-@@ -57,7 +71,7 @@ impl Backend {
+@@ -57,7 +91,12 @@ impl Backend {
          }
-
+ 
          Ok(Box::new(Self {
 -            device,
 +            sink,
++            unicode_xtest,
++            unicode_next: Instant::now(),
++            unicode_dropped: 0,
++            unicode_failed: 0,
++            unicode_reported: None,
              device_name,
              listener: config.listener,
          }))
-@@ -75,6 +89,11 @@ impl Backend {
+@@ -75,6 +114,11 @@ impl Backend {
              return Ok(());
          };
-
+ 
 +        let device = match &self.sink {
 +            Sink::Uinput(device) => device,
 +            Sink::Xtest(xtest) => return xtest.key(keycode, key.pressed),
@@ -63,30 +97,97 @@ index c1ee2e0..b9e5db3 100644
          let ev_code = if let Some(ev_key) = int_to_ev_key(keycode.into()) {
              EventCode::EV_KEY(ev_key)
          } else {
-@@ -83,10 +102,10 @@ impl Backend {
+@@ -83,13 +127,57 @@ impl Backend {
          };
-
+ 
          let sys_event = EvdevEvent::new(&ts, &ev_code, key.pressed as i32);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          let sys_event = EvdevEvent::new(&ts, &EventCode::EV_SYN(EV_SYN::SYN_REPORT), 0);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          Ok(())
      }
++
++    /// Never fails the consumer: a character that cannot be typed is counted.
++    fn inject_unicode(&mut self, input: &UnicodeInput) {
++        let now = Instant::now();
++        let start = self.unicode_next.max(now);
++        if input.character.is_control() || start > now + UNICODE_INTERVAL * UNICODE_BACKLOG {
++            self.unicode_dropped += 1;
++            self.report_unicode();
++            return;
++        }
++        // Waits in this thread, so the keys after the character keep their order.
++        std::thread::sleep(start - now);
++        self.unicode_next = start + UNICODE_INTERVAL;
++
++        let xtest = match &mut self.sink {
++            Sink::Xtest(xtest) => Some(xtest),
++            Sink::Uinput(_) => self.unicode_xtest.as_mut(),
++        };
++        let typed = match xtest {
++            Some(xtest) => xtest.unicode(input.character),
++            None => Err(Error::NotFound),
++        };
++        if let Err(err) = typed {
++            self.unicode_failed += 1;
++            if self.unicode_failed == 1 {
++                warn!("Unicode input failed: {err}");
++            }
++            self.report_unicode();
++        }
++    }
++
++    fn report_unicode(&mut self) {
++        if self
++            .unicode_reported
++            .is_some_and(|at| at.elapsed() < UNICODE_REPORT_EVERY)
++        {
++            return;
++        }
++        self.unicode_reported = Some(Instant::now());
++        warn!(
++            "Unicode input: {} characters dropped (rate cap or control), {} failed, since start",
++            self.unicode_dropped, self.unicode_failed
++        );
++    }
+ }
+ 
+ impl Drop for Backend {
+@@ -109,6 +197,10 @@ impl ThreadedConsumerBackend for Backend {
+     fn on_packet(&mut self, pkt: InputPacket) -> Result<()> {
+         match pkt.payload {
+             Payload::Keyboard(ref input) => self.inject_key(input),
++            Payload::Unicode(ref input) => {
++                self.inject_unicode(input);
++                Ok(())
++            }
+             _ => {
+                 error!("Unexpected packet type {:?}", pkt.get_type());
+                 Err(Error::InvalidType)
+@@ -165,7 +257,7 @@ impl InputHandler for HostKeyboardHandler {
+     fn to_consumer(self: Arc<Self>) -> Option<InputConsumerHandle> {
+         Some(InputConsumerHandle {
+             consumer: self,
+-            handled_types: vec![InputType::Keyboard],
++            handled_types: vec![InputType::Keyboard, InputType::Unicode],
+         })
+     }
+ }
 diff --git a/kynput/src/linux/host_mouse.rs b/kynput/src/linux/host_mouse.rs
 index 06f305c..3e8f51d 100644
 --- a/kynput/src/linux/host_mouse.rs
 +++ b/kynput/src/linux/host_mouse.rs
 @@ -21,10 +21,11 @@
  use std::sync::Arc;
-
+ 
  use evdev_rs::{InputEvent as EvdevEvent, TimeVal, UInputDevice, enums::*};
 -use log::error;
 +use log::{error, warn};
-
+ 
  use crate::linux::uinput_generated::mouse::DESC;
  use crate::linux::utils::uinput_utils::plug_device;
 +use crate::linux::utils::xtest_utils::XtestSink;
@@ -96,7 +197,7 @@ index 06f305c..3e8f51d 100644
 @@ -34,8 +35,15 @@ use crate::{
  };
  use crate::{MouseButton, MouseButtonType, MouseMove, MouseWheel};
-
+ 
 +/// Where buttons, the wheel and relative moves go: a uinput device, or the X
 +/// server's XTEST extension where the kernel offers no uinput.
 +enum Sink {
@@ -107,7 +208,7 @@ index 06f305c..3e8f51d 100644
  pub struct Backend {
 -    device: UInputDevice,
 +    sink: Sink,
-
+ 
      device_name: &'static str,
      listener: Option<Box<dyn InputEventListener + Send>>,
 @@ -49,7 +57,13 @@ impl Backend {
@@ -122,12 +223,12 @@ index 06f305c..3e8f51d 100644
 +                Sink::Xtest(XtestSink::connect()?)
 +            }
 +        };
-
+ 
          if let Some(listener) = &config.listener {
              listener.on_event(&InputEvent {
 @@ -61,7 +75,7 @@ impl Backend {
          }
-
+ 
          Ok(Box::new(Self {
 -            device,
 +            sink,
@@ -136,7 +237,7 @@ index 06f305c..3e8f51d 100644
              accumulated_dx: 0.0,
 @@ -70,6 +84,21 @@ impl Backend {
      }
-
+ 
      fn inject_button(&self, event: &MouseButton) -> Result<()> {
 +        let device = match &self.sink {
 +            Sink::Uinput(device) => device,
@@ -154,22 +255,22 @@ index 06f305c..3e8f51d 100644
 +        };
 +
          let ts = TimeVal::new(0, 0);
-
+ 
          let ev_key = match event.button {
 @@ -83,48 +112,69 @@ impl Backend {
          let ev_code = EventCode::EV_KEY(ev_key);
-
+ 
          let sys_event = EvdevEvent::new(&ts, &ev_code, event.pressed as i32);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          let sys_event = EvdevEvent::new(&ts, &EventCode::EV_SYN(EV_SYN::SYN_REPORT), 0);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          Ok(())
      }
-
+ 
      fn inject_move(&self, event: &MouseMove) -> Result<()> {
 +        let device = match &self.sink {
 +            Sink::Uinput(device) => device,
@@ -177,34 +278,34 @@ index 06f305c..3e8f51d 100644
 +        };
 +
          let ts = TimeVal::new(0, 0);
-
+ 
          if event.dx != 0 {
              let ev_code = EventCode::EV_REL(EV_REL::REL_X);
-
+ 
              let sys_event = EvdevEvent::new(&ts, &ev_code, event.dx.into());
 -            self.device.write_event(&sys_event)?;
 +            device.write_event(&sys_event)?;
-
+ 
              let sys_event = EvdevEvent::new(&ts, &EventCode::EV_SYN(EV_SYN::SYN_REPORT), 0);
 -            self.device.write_event(&sys_event)?;
 +            device.write_event(&sys_event)?;
          }
-
+ 
          if event.dy != 0 {
              let ev_code = EventCode::EV_REL(EV_REL::REL_Y);
-
+ 
              let sys_event = EvdevEvent::new(&ts, &ev_code, event.dy.into());
 -            self.device.write_event(&sys_event)?;
 +            device.write_event(&sys_event)?;
-
+ 
              let sys_event = EvdevEvent::new(&ts, &EventCode::EV_SYN(EV_SYN::SYN_REPORT), 0);
 -            self.device.write_event(&sys_event)?;
 +            device.write_event(&sys_event)?;
          }
-
+ 
          Ok(())
      }
-
+ 
      fn uinput_inject_wheel(&self, ev_code: EventCode, value: i32) -> Result<()> {
 +        let device = match &self.sink {
 +            Sink::Uinput(device) => device,
@@ -223,15 +324,15 @@ index 06f305c..3e8f51d 100644
 +        };
 +
          let ts = TimeVal::new(0, 0);
-
+ 
          let sys_event = EvdevEvent::new(&ts, &ev_code, value);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          let sys_event = EvdevEvent::new(&ts, &EventCode::EV_SYN(EV_SYN::SYN_REPORT), 0);
 -        self.device.write_event(&sys_event)?;
 +        device.write_event(&sys_event)?;
-
+ 
          Ok(())
      }
 diff --git a/kynput/src/linux/utils/mod.rs b/kynput/src/linux/utils/mod.rs
@@ -245,10 +346,10 @@ index b803ac3..740cbac 100644
 +pub mod xtest_utils;
 diff --git a/kynput/src/linux/utils/xtest_utils.rs b/kynput/src/linux/utils/xtest_utils.rs
 new file mode 100644
-index 0000000..bd5237b
+index 0000000..3aa1992
 --- /dev/null
 +++ b/kynput/src/linux/utils/xtest_utils.rs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,207 @@
 +// Project Kyber: xtest_utils.rs
 +// Copyright © 2022-2026 Kyber SAS
 +// SPDX-License-Identifier: LicenseRef-Kyber-Commercial OR AGPL-3.0-or-later
@@ -271,8 +372,9 @@ index 0000000..bd5237b
 +//! Input through the X server's XTEST extension, for hosts without `/dev/uinput`
 +//! (a container, or a kernel built without it). The pointer position already goes
 +//! this way (`host_mouse_position.rs`); this carries keys, buttons, the wheel and
-+//! relative moves too.
++//! relative moves too, and characters the keymap lacks (`unicode`).
 +
++use log::info;
 +use xcb::Xid;
 +
 +use crate::{Error, Result};
@@ -288,8 +390,18 @@ index 0000000..bd5237b
 +/// keycodes (XKB rules `evdev`, Xorg's default).
 +const EVDEV_TO_X11: u16 = 8;
 +
++/// How many empty keycodes characters outside the keymap are bound to, in turn. A
++/// keycode is bound again only that many characters later, well after the
++/// application has read its keymap for the event it carried.
++const UNICODE_KEYCODES: usize = 8;
++
 +pub(crate) struct XtestSink {
 +    conn: xcb::Connection,
++    /// Keycodes the keymap leaves empty, found at the first character (None: not yet).
++    spare: Option<Vec<u8>>,
++    next: usize,
++    /// Spare keycodes bound by `unicode`, emptied again on drop.
++    bound: Vec<u8>,
 +}
 +
 +impl XtestSink {
@@ -303,7 +415,12 @@ index 0000000..bd5237b
 +        });
 +        conn.wait_for_reply(cookie)?;
 +
-+        Ok(Self { conn })
++        Ok(Self {
++            conn,
++            spare: None,
++            next: 0,
++            bound: Vec::new(),
++        })
 +    }
 +
 +    fn fake(&self, r#type: u8, detail: u8, x: i16, y: i16) -> Result<()> {
@@ -355,4 +472,88 @@ index 0000000..bd5237b
 +        // detail 1: the coordinates are relative to the pointer.
 +        self.fake(MOTION_NOTIFY, 1, dx, dy)
 +    }
++
++    /// Types one character, whether the keymap has it or not, as `xdotool type`
++    /// does: its keysym is bound to an empty keycode (`ChangeKeyboardMapping`),
++    /// which is pressed and released. Applications reread the keymap on the
++    /// MappingNotify that comes before the key.
++    pub(crate) fn unicode(&mut self, character: char) -> Result<()> {
++        if self.spare.is_none() {
++            self.spare = Some(self.find_spare()?);
++        }
++        let spare = self.spare.as_deref().unwrap_or_default();
++        if spare.is_empty() {
++            return Err(Error::NotFound);
++        }
++
++        let keycode = spare[self.next % spare.len()];
++        self.next = self.next.wrapping_add(1);
++
++        let keysym = keysym_of(character);
++        let cookie = self.conn.send_request_checked(&xcb::x::ChangeKeyboardMapping {
++            keycode_count: 1,
++            first_keycode: keycode,
++            keysyms_per_keycode: 2,
++            keysyms: &[keysym, keysym],
++        });
++        self.conn.check_request(cookie).map_err(xcb::Error::from)?;
++        if !self.bound.contains(&keycode) {
++            self.bound.push(keycode);
++        }
++
++        self.fake(KEY_PRESS, keycode, 0, 0)?;
++        self.fake(KEY_RELEASE, keycode, 0, 0)
++    }
++
++    /// The highest keycodes with no keysym at all, at most `UNICODE_KEYCODES`.
++    fn find_spare(&self) -> Result<Vec<u8>> {
++        let setup = self.conn.get_setup();
++        let (min, max) = (setup.min_keycode(), setup.max_keycode());
++        let cookie = self.conn.send_request(&xcb::x::GetKeyboardMapping {
++            first_keycode: min,
++            count: max - min + 1,
++        });
++        let reply = self.conn.wait_for_reply(cookie)?;
++        let per_keycode = usize::from(reply.keysyms_per_keycode());
++        if per_keycode == 0 {
++            return Ok(Vec::new());
++        }
++
++        let spare: Vec<u8> = reply
++            .keysyms()
++            .chunks(per_keycode)
++            .zip(min..=max)
++            .filter(|(keysyms, _)| keysyms.iter().all(|&keysym| keysym == 0))
++            .map(|(_, keycode)| keycode)
++            .rev()
++            .take(UNICODE_KEYCODES)
++            .collect();
++        info!("Unicode input: {} spare keycodes", spare.len());
++
++        Ok(spare)
++    }
 +}
++
++impl Drop for XtestSink {
++    fn drop(&mut self) {
++        for &keycode in &self.bound {
++            self.conn.send_request(&xcb::x::ChangeKeyboardMapping {
++                keycode_count: 1,
++                first_keycode: keycode,
++                keysyms_per_keycode: 2,
++                keysyms: &[0, 0],
++            });
++        }
++        let _ = self.conn.flush();
++    }
++}
++
++/// Latin-1 characters have their code point as keysym; every other one is
++/// 0x01000000 plus its code point (X11 protocol, appendix A).
++fn keysym_of(character: char) -> u32 {
++    match u32::from(character) {
++        cp @ (0x20..=0x7e | 0xa0..=0xff) => cp,
++        cp => 0x0100_0000 + cp,
++    }
++}
++
