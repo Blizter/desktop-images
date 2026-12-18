@@ -2,15 +2,36 @@
 # VM opens https://desktop:8443/webclient/ with the realm's token (the portal's "#kyber=<token>"
 # hand-off), and the test looks at what the page shows. This runs Kyber's wasm (the build with
 # Binaryen 133's wasm-opt), WebTransport to the data plane and WebCodecs for the video.
+#
+# Also the soft keyboard (kyber-web-soft-keyboard.patch): the page is opened with
+# touch_keyboard=on and the probe drives the hidden textarea with DevTools' IME calls
+# (Input.imeSetComposition, Input.insertText), as Gboard would; a GTK text view on the desktop
+# (test-only) records what arrives, byte for byte.
 { self, pkgs }:
 
 let
   inherit (import ./nodes.nix { inherit self pkgs; }) mkNodeWith seedUserNet idp;
 
+  # Test-only: a GTK 3 text view that writes what it is typed to a file (checks/gtk_typed.py).
+  gtkTyped = pkgs.stdenv.mkDerivation {
+    name = "windbreak-test-gtk-typed";
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wrapGAppsHook3 pkgs.gobject-introspection pkgs.makeWrapper ];
+    buildInputs = [ pkgs.gtk3 ];
+    installPhase = ''
+      install -Dm644 ${./gtk_typed.py} $out/libexec/gtk_typed.py # not executable: the hook would wrap it
+      makeWrapper ${pkgs.python3.withPackages (p: [ p.pygobject3 ])}/bin/python3 $out/bin/gtk-typed \
+        --add-flags $out/libexec/gtk_typed.py
+    '';
+  };
+
   test = pkgs.testers.nixosTest {
     name = "windbreak-browser";
 
-    nodes.desktop = mkNodeWith { persistentHome = false; seedDisc = seedUserNet; };
+    nodes.desktop = {
+      imports = [ (mkNodeWith { persistentHome = false; seedDisc = seedUserNet; }) ];
+      environment.systemPackages = [ gtkTyped ];
+    };
     nodes.client = {
       virtualisation.memorySize = 3072;
       virtualisation.cores = 4;
@@ -18,6 +39,7 @@ let
     };
 
     testScript = { nodes, ... }: ''
+      import base64
       import json
       import os
       import subprocess
@@ -58,7 +80,7 @@ let
       # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
       # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
       address = "${nodes.desktop.networking.primaryIPAddress}"
-      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/#kyber={token}' 150 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/?touch_keyboard=on#kyber={token}' 240 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
       print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
       # The first picture takes a while: Chromium's software H.264 decoder starts slowly.
@@ -73,6 +95,87 @@ let
           raise
       print(f"TIME browser start to the video canvas at 1920x1080: {time.monotonic() - t0:.1f} s")
       time.sleep(5)
+
+      # The soft keyboard. The probe runs DevTools steps written to /tmp/probe.cmd (browser_probe.py).
+      def probe_steps(steps):
+          payload = base64.b64encode(json.dumps(steps).encode()).decode()
+          client.succeed(f"rm -f /tmp/probe.cmd.out; echo {payload} | base64 -d >/tmp/probe.cmd.tmp; mv /tmp/probe.cmd.tmp /tmp/probe.cmd")
+          client.wait_until_succeeds("test -s /tmp/probe.cmd.out", timeout=timedelta(seconds=150))
+          results = json.loads(client.succeed("cat /tmp/probe.cmd.out"))
+          print("KEYBOARD steps", json.dumps(steps, ensure_ascii=True)[:200], "->", json.dumps(results, ensure_ascii=True)[:400])
+          return results
+
+      def evaluate(expression):
+          return probe_steps([{"eval": expression}])[0].get("value")
+
+      def typed():
+          return desktop.succeed("cat /tmp/typed").encode() if desktop.execute("test -e /tmp/typed")[0] == 0 else b""
+
+      def settles_at(expected, label, seconds=30):
+          deadline = time.monotonic() + seconds
+          while time.monotonic() < deadline and typed() != expected:
+              time.sleep(0.5)
+          time.sleep(1.5)  # and stays there: nothing doubled or late
+          check(label, typed() == expected, repr(typed()))
+
+      # 1. A GTK text view on the desktop, focused.
+      desktop.execute("as-desktop gtk-typed /tmp/typed >/tmp/gtk-typed.log 2>&1 &")
+      try:
+          desktop.wait_until_succeeds("as-desktop xdotool search --name '^typed$'", timeout=timedelta(seconds=60))
+      except Exception:
+          print("GTK typed log\n" + desktop.execute("cat /tmp/gtk-typed.log")[1])
+          raise
+      desktop.execute("as-desktop wmctrl -r typed -e 0,40,40,800,400")
+      desktop.wait_until_succeeds("as-desktop xdotool search --name '^typed$' windowactivate --sync; as-desktop xdotool getactivewindow getwindowname | grep -qx typed", timeout=timedelta(seconds=30))
+      # The view itself takes XTEST keys (xdotool's), then is emptied with them.
+      desktop.succeed("as-desktop xdotool type --delay 50 zz")
+      settles_at(b"zz", "the GTK view on the desktop records keys typed with xdotool", seconds=15)
+      desktop.succeed("as-desktop xdotool key --delay 50 BackSpace BackSpace")
+      settles_at(b"", "and Backspace empties it", seconds=15)
+
+      def desktop_state(label):
+          print(f"KEYBOARD desktop state {label}: active window",
+                desktop.execute("as-desktop xdotool getactivewindow getwindowname")[1].strip(),
+                "| typed", desktop.execute("ls -l /tmp/typed*; od -c /tmp/typed | head -3")[1].strip(),
+                "| app log", desktop.execute("tail -5 /tmp/gtk-typed.log")[1].strip())
+      # 2. The keyboard button focuses the hidden textarea.
+      probe_steps([{"click": "#kb-button"}])
+      check("the keyboard button focuses the soft keyboard's textarea", evaluate("document.activeElement && document.activeElement.id") == "kb-input")
+      check("the key bar shows while the keyboard is open", evaluate("getComputedStyle(document.getElementById('kb-bar')).display") == "flex")
+      # 3. Composition, then the autocorrect that rewrites it, then text with accents and an emoji.
+      probe_steps([{"compose": "t"}, {"compose": "te"}, {"compose": "teh"}, {"insert": "the "}, {"insert": "quick"},
+                   {"insert": "\u00e9\u00e8\U0001F600"}, {"insert": "\n"}])
+      # 4. What GTK received: Backspaces applied, accents and the emoji as their code points, Enter.
+      expected = "the quick\u00e9\u00e8\U0001F600\n".encode()
+      settles_at(expected, "the desktop received the composed, corrected text with its accents and emoji (UTF-8 bytes)")
+      desktop_state("after the text")
+      if typed() != expected:
+          print("KEYBOARD page events:", json.dumps(probe_steps([{"events": 40}])[0], ensure_ascii=True)[-3000:])
+      print("KEYBOARD kynputserver Unicode log:", desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a 'Unicode input' | tail -5")[1])
+      # 5. Sticky Ctrl from the bar, then "c" from the keyboard: Ctrl+C, nothing typed.
+      probe_steps([{"click": "#kb-bar button[data-action='mod:Control']"}])
+      check("a tap on the bar keeps the textarea focused", evaluate("document.activeElement && document.activeElement.id") == "kb-input")
+      check("the bar's Ctrl latches", evaluate("document.querySelector(\"#kb-bar button[data-action='mod:Control']\").className") == "latched")
+      probe_steps([{"insert": "c"}])
+      desktop.execute("for i in $(seq 30); do test -e /tmp/typed.ctrlc && break; sleep 1; done")
+      check("sticky Ctrl then c reached the desktop as Ctrl+C", desktop.execute("test -e /tmp/typed.ctrlc")[0] == 0)
+      check("the bar's Ctrl is released after one key", evaluate("document.querySelector(\"#kb-bar button[data-action='mod:Control']\").className") == "")
+      settles_at(expected, "Ctrl+C typed nothing")
+      # 6. A hardware key with the textarea focused: one x, not two.
+      probe_steps([{"key": "KeyX", "text": "x"}])
+      expected += b"x"
+      settles_at(expected, "a hardware key with the textarea focused arrives once")
+      # 7. A 129-code-point insert is refused whole; typing goes on after it.
+      probe_steps([{"insert": "a" * 129}])
+      settles_at(expected, "an insert of 129 code points is refused whole", seconds=3)
+      probe_steps([{"insert": "ok"}])
+      expected += b"ok"
+      settles_at(expected, "typing goes on after a refused insert")
+      # 8. A tap on the desktop closes the keyboard.
+      probe_steps([{"click": "#canvas"}])
+      check("a tap on the desktop blurs the textarea", evaluate("(document.activeElement || {}).id") != "kb-input")
+      check("the key bar hides with the keyboard", evaluate("getComputedStyle(document.getElementById('kb-bar')).display") == "none")
+      desktop.execute("pkill -f gtk_typed.py")
 
       # What the encoder and the capture cost with one real client: first a still desktop, then a window dragged around.
       def cpu_ticks():
@@ -132,6 +235,7 @@ let
       check("the client rendered a video frame", "First video frame rendered" in events)
       check("the client uses the WebTransport (QUIC) data plane", "Connect using Webtransport backend" in events and "Session started" in events)
       check("the client's request for the clipboard is refused by the server", "Requested clipboard forwarding but server did not enable it" in events)
+      check("the refused insert was logged, as a count", "softkbd: refused 1 inserts over the cap" in events)
       check("no streaming error reached the console", "Streaming start failed" not in events and "ControlError" not in events, events[-600:])
 
       print("BROWSER events (last 40)\n" + "\n".join(probe["events"][-40:]))
