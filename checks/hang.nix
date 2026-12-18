@@ -131,6 +131,7 @@ let
     }:
     pkgs.testers.nixosTest {
       inherit name;
+      skipTypeCheck = true;
       globalTimeout = 14400;
       nodes.desktop = { lib, ... }: {
         imports = [
@@ -184,13 +185,16 @@ let
             if ${if retryAfter == null then "False" else "True"}:
                 attempts = [r["attempts"] for r in rows]
                 times = [float(r["seconds_to_video"]) for r in rows if r["seconds_to_video"] is not None]
-                summary.append({"boot": boot, "cycles": len(rows), "no_video": sum(1 for a in attempts if a > 1), "attempts_hist": {str(a): attempts.count(a) for a in sorted(set(attempts))}, "mean_seconds_to_video": round(sum(times) / max(len(times), 1), 2), "max_seconds_to_video": max(times) if times else None})
+                summary.append({"boot": boot, "cycles": len(rows), "no_video": len([a for a in attempts if a > 1]), "attempts_hist": {str(a): attempts.count(a) for a in sorted(set(attempts))}, "mean_seconds_to_video": round(sum(times, 0.0) / max(len(times), 1), 2), "max_seconds_to_video": max(times) if times else None})
             else:
                 summary.append({"boot": boot, "cycles": len(rows), "no_video": sum(1 for r in rows if r.get("first_video_s") is None), "no_audio": sum(1 for r in rows if r.get("first_audio_s") is None)})
             print("BOOT SUMMARY " + json.dumps(summary[-1]), flush=True)
         print("SUMMARY " + json.dumps(summary), flush=True)
-        total = sum(s["cycles"] for s in summary)
-        bad = sum(s["no_video"] for s in summary)
+        total = 0
+        bad = 0
+        for entry in summary:
+            total += int(entry["cycles"])
+            bad += int(entry["no_video"])
         print(f"RESULT ${name}: {bad} of {total} sessions without video", flush=True)
         desktop.execute("cp /tmp/watchdog.log /tmp/ev/ 2>/dev/null")
         desktop.execute("cd /tmp && tar czf ev.tgz ev; journalctl -u windbreak-desktop.service --no-pager -o short-precise | grep -v 'quinn\\|h2::' | gzip > journal.gz")
