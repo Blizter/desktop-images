@@ -1,4 +1,4 @@
-# The work desktop, streamed by Kyber 0.29.0 with five patches (work/patches) (AGPL-3.0, built from its public source).
+# The work desktop, streamed by Kyber 0.29.0 with seven patches (work/patches) (AGPL-3.0, built from its public source).
 #
 # Built from Kyber's own instructions: kyber-desktop's README ("Build", Linux) for the server and
 # kyber-web's README for the web client. Nothing in Kyber's trees is edited: kymedia is
@@ -208,6 +208,11 @@ RUN git -C /src/kysdk/kynput apply /tmp/kynput-xtest-input.patch
 # Our change to kycontroller (patches/README.md): a user takes over their own seat.
 COPY work/patches/kyctl-seat-takeover.patch /tmp/
 RUN git -C /src/kysdk/kyctl apply /tmp/kyctl-seat-takeover.patch
+# And (patches/README.md): one data-plane endpoint for its life, so a new session never finds the
+# UDP port still bound; kymux renews the endpoint's certificate in place.
+COPY work/patches/kyctl-port-release.patch work/patches/kymux-server-certificate.patch /tmp/
+RUN git -C /src/kysdk/kyctl apply /tmp/kyctl-port-release.patch \
+    && git -C /src/kysdk/kymux apply /tmp/kymux-server-certificate.patch
 WORKDIR /src/kysdk/kyctl
 RUN --mount=type=cache,id=ccache-kyber,target=/ccache \
     --mount=type=cache,id=cargo-registry-kyber,target=/opt/cargo/registry \

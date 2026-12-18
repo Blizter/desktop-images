@@ -1,0 +1,178 @@
+diff --git a/kycontroller/src/controller.rs b/kycontroller/src/controller.rs
+index ccf490e..38af3c7 100644
+--- a/kycontroller/src/controller.rs
++++ b/kycontroller/src/controller.rs
+@@ -366,25 +366,10 @@ impl Controller {
+         self.update_tray_status();
+     }
+ 
+-    /// Tear down the shared infra once the last session is gone. Sessions are
+-    /// re-read under the infra guard rather than snapshotted by the caller:
+-    /// `start_mux` creates/reuses the infra under this same lock.
++    /// The shared Kymux infra stays when the last session is gone: the old
++    /// session's connection holds the UDP socket for a while, and a new
++    /// infra could not bind it (`SharedKymuxInfra`).
+     async fn cleanup_removed_session(&self) {
+-        let infra = {
+-            let mut infra_guard = self.shared_kymux_infra.lock().await;
+-            if self.sessions.lock().unwrap().is_empty() {
+-                infra_guard.take()
+-            } else {
+-                None
+-            }
+-        };
+-
+-        if let Some(infra) = infra
+-            && let Err(err) = infra.stop().await
+-        {
+-            warn!("Failed to stop shared Kymux infrastructure: {err:?}");
+-        }
+-
+         self.update_tray_status();
+     }
+ 
+diff --git a/kycontroller/src/kymux_controller/mod.rs b/kycontroller/src/kymux_controller/mod.rs
+index 0b6357c..c861f92 100644
+--- a/kycontroller/src/kymux_controller/mod.rs
++++ b/kycontroller/src/kymux_controller/mod.rs
+@@ -26,7 +26,7 @@ mod webtransport;
+ use std::io;
+ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+ use std::sync::Arc;
+-use std::time::Duration;
++use std::time::{Duration, SystemTime};
+ 
+ use actix_web::web;
+ use bytes::Bytes;
+@@ -51,6 +51,9 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(5);
+ // Must be greater than KEEP_ALIVE_INTERVAL, otherwise healthy connections
+ // get killed between pings.
+ const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
++// A generated WebTransport certificate is valid for two days after its creation
++// (webtransport::gen_webtransport_cert): new connections get a fresh one after one.
++const CERTIFICATE_RENEW_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+ 
+ enum KyTransport {
+     KyProto(kyproto::Connection),
+@@ -83,9 +86,18 @@ pub(crate) struct KymuxInfraConfig {
+ /// Shared infrastructure for all Kymux sessions (common server supports both QUIC and WebTransport)
+ ///
+ /// This object holds the server, kycom, and router.
++///
++/// Started by the first `start_mux` and kept until kycontroller exits, with or without sessions.
++/// Stopping it when the last session ended closed the endpoint, but every quinn connection holds
++/// the UDP socket until its last handle is dropped, and handles of the old session's connection
++/// live on in its forwarding tasks: the next session's bind failed with AddrInUse for up to a
++/// minute and a half. Connections are still closed when their session ends (kyproto closes on
++/// drop), and a connection needs a token from `start_mux`.
+ pub(crate) struct SharedKymuxInfra {
+     server: KymuxServer,
+     certificate_hash: Option<requests::StartKymuxCertificateHash>,
++    /// When the generated certificate was made; `None` with the certificate from the config.
++    certificate_created: Option<SystemTime>,
+     router: Arc<std::sync::Mutex<IncomingConnectionRouter>>,
+ }
+ 
+@@ -133,7 +145,7 @@ impl SharedKymuxInfra {
+             &options,
+         )?;
+ 
+-        let server: Box<dyn kynet::Server> = Box::new(server);
++        let server = Arc::new(server);
+ 
+         // Create the connection router
+         let router = Arc::new(std::sync::Mutex::new(IncomingConnectionRouter::new()));
+@@ -143,18 +155,35 @@ impl SharedKymuxInfra {
+ 
+         Ok(Self {
+             server,
++            certificate_created: certificate_hash.as_ref().map(|_| SystemTime::now()),
+             certificate_hash: certificate_hash.clone(),
+             router,
+         })
+     }
+ 
+-    /// Stop the infrastructure if running. No-op if already stopped.
+-    pub(crate) async fn stop(self) -> Result<()> {
+-        info!("Stopping shared Kymux infrastructure");
+-
+-        info!("Stopping Kymux server");
+-        self.server.stop().await?;
+-
++    /// Give new connections a fresh generated certificate once the current one is a day old. The
++    /// socket stays bound and open connections keep theirs. With `multi_client`, a client that got
++    /// the old hash and connects after the renewal fails once and starts again.
++    fn renew_certificate_if_due(&mut self) -> Result<()> {
++        let Some(created) = self.certificate_created else {
++            return Ok(());
++        };
++        // A clock set back counts as due.
++        if SystemTime::now()
++            .duration_since(created)
++            .is_ok_and(|age| age < CERTIFICATE_RENEW_AFTER)
++        {
++            return Ok(());
++        }
++        let wt_cert = webtransport::gen_webtransport_cert()?;
++        self.server
++            .set_certificate(vec![wt_cert.cert_der], wt_cert.key_der)?;
++        info!("Renewed the WebTransport certificate, new hash: {}", wt_cert.cert_digest);
++        self.certificate_hash = Some(StartKymuxCertificateHash {
++            algorithm: "sha-256".to_string(),
++            hash: wt_cert.cert_digest,
++        });
++        self.certificate_created = Some(SystemTime::now());
+         Ok(())
+     }
+ 
+@@ -266,6 +295,7 @@ async fn start_kymux(
+         Some(kymux) => kymux,
+         kymux @ None => kymux.insert(SharedKymuxInfra::start(infra_config)?),
+     };
++    kymux.renew_certificate_if_due()?;
+ 
+     // Register session: creates pending_auth + oneshot channel
+     let connection_rx = kymux
+diff --git a/kycontroller/src/kymux_controller/server.rs b/kycontroller/src/kymux_controller/server.rs
+index 5a853d2..ba9c968 100644
+--- a/kycontroller/src/kymux_controller/server.rs
++++ b/kycontroller/src/kymux_controller/server.rs
+@@ -142,17 +142,16 @@ impl IncomingConnectionRouter {
+ }
+ 
+ pub(crate) struct KymuxServer {
+-    server: Arc<dyn kynet::Server>,
++    server: Arc<kynet::common::CommonServer>,
+     _task: Task,
+ }
+ 
+ impl KymuxServer {
+     pub(crate) fn new(
+-        server: Box<dyn kynet::Server>,
++        server: Arc<kynet::common::CommonServer>,
+         router: Arc<Mutex<IncomingConnectionRouter>>,
+     ) -> Self {
+-        let server: Arc<dyn kynet::Server> = Arc::from(server);
+-        let server_task = server.clone();
++        let server_task: Arc<dyn kynet::Server> = server.clone();
+ 
+         let _task = Task::spawn(async move {
+             if let Err(err) = Self::run_task(server_task, router).await {
+@@ -163,10 +162,13 @@ impl KymuxServer {
+         Self { server, _task }
+     }
+ 
+-    pub(crate) async fn stop(self) -> Result<()> {
+-        self.server.close(0, "Server stopping");
+-        self.server.wait_idle().await;
+-
++    /// New connections get this certificate; the socket stays bound.
++    pub(crate) fn set_certificate(
++        &self,
++        cert_chain: Vec<rustls::pki_types::CertificateDer<'static>>,
++        key: rustls::pki_types::PrivateKeyDer<'static>,
++    ) -> Result<()> {
++        self.server.set_certificate(cert_chain, key)?;
+         Ok(())
+     }
+ 

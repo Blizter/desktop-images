@@ -139,6 +139,7 @@ let
 
       # Seconds on about:blank between closing a stream and opening the next: mostly at once.
       blanks = [0.2, 1, 0.2, 3, 0.5, 0.2, 8, 0.2, 1, 0.2]
+      since_all = journal_mark()
       timings = []
       for cycle in range(1, ${toString cycles} + 1):
           blank = blanks[(cycle - 1) % len(blanks)]
@@ -166,6 +167,10 @@ let
               continue
           timings.append(frame)
           result(f"{label}: over WebTransport", any("Connect using Webtransport backend" in e for e in events))
+          # The canvas takes the stream's size a moment after the first frame.
+          deadline = time.monotonic() + 15
+          while not canvas_since(opened) and time.monotonic() < deadline:
+              time.sleep(0.5)
           result(f"{label}: a 1920x1080 canvas", canvas_since(opened))
           per_second = flowing()
           result(f"{label}: the stream flows for 5 s", all(b > 2000 for b in per_second), f"tx B/s {per_second}")
@@ -174,7 +179,7 @@ let
           print(f"TIME first frame after opening: min {min(timings):.1f} s, max {max(timings):.1f} s, over {len(timings)} cycles")
       probe("stop")
       print("KYBER log lines naming the data plane\n" + "\n".join(
-          l for l in kyber_log("-1h").splitlines() if any(k in l for k in ["Kymux", "kymux", "AddrInUse", "Session st", "takes over"]))[-6000:])
+          l for l in kyber_log(since_all).splitlines() if any(k in l for k in ["Kymux", "kymux", "AddrInUse", "Session st", "takes over"]))[-6000:])
       assert not failures, failures
     '';
   };
