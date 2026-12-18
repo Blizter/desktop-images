@@ -11,7 +11,8 @@ appended to /tmp/probe.cmd; each answer is a JSON line appended to /tmp/probe.ac
   {"id": 1, "op": "move", "x": 960, "y": 540, "w": 1920, "h": 1080, "click": false}
       moves the browser's mouse to that desktop pixel (mapped through the canvas's place in the page)
   {"id": 2, "op": "shot", "path": "/tmp/shot.png"}   a screenshot of the page
-  {"id": 3, "op": "stop"}                            prints the events as JSON on stdout and exits
+  {"id": 3, "op": "open"}                            opens the web client again: a new Kyber session
+  {"id": 4, "op": "stop"}                            prints the events as JSON on stdout and exits
 
 Chromium must already run with --remote-debugging-port=9222. Standard library only; the DevTools
 client is browser_probe.py's, which must sit beside this file.
@@ -21,6 +22,7 @@ import base64
 import http.client
 import json
 import os
+import socket
 import sys
 import time
 
@@ -57,7 +59,10 @@ SCRIPT = """
 
 
 def evaluate(cdp, expression):
-    answer = cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
+    try:
+        answer = cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
+    except socket.timeout:  # a page busy decoding can take long to answer; its late answer is skipped
+        return None
     value = answer.get("result", {}).get("result", {}).get("value")
     return json.loads(value) if value else None
 
@@ -66,6 +71,8 @@ def run(cdp, command):
     op = command["op"]
     if op == "move":
         page = evaluate(cdp, SCRIPT)
+        if not page or not page["rect"]:
+            return {"error": f"no canvas: {page}"}
         left, top, width, height = page["rect"]
         x = left + (command["x"] + 0.5) * width / command["w"]
         y = top + (command["y"] + 0.5) * height / command["h"]
@@ -76,7 +83,7 @@ def run(cdp, command):
             cdp.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
         return {"css": [round(x, 1), round(y, 1)], "rect": page["rect"]}
     if op == "shot":
-        cdp.sock.settimeout(90)
+        cdp.sock.settimeout(30)
         try:
             image = cdp.call("Page.captureScreenshot", format="png")
             with open(command["path"], "wb") as handle:
@@ -85,7 +92,11 @@ def run(cdp, command):
         except (OSError, EOFError, KeyError) as error:  # a page busy decoding video can be slow to paint
             return {"shot": f"failed: {error!r}"}
         finally:
-            cdp.sock.settimeout(60)
+            cdp.sock.settimeout(10)
+    if op == "open":
+        cdp.call("Page.navigate", url="about:blank")
+        time.sleep(1)
+        return {"navigate": cdp.call("Page.navigate", url=command["url"]).get("result")}
     return {}
 
 
@@ -99,6 +110,7 @@ def main():
         cdp.call(method)
     cdp.call("Page.addScriptToEvaluateOnNewDocument", source=OBSERVER)
     cdp.call("Page.navigate", url=url)
+    cdp.sock.settimeout(10)
     done, printed = 0, 0
     while True:
         time.sleep(0.25)
@@ -117,7 +129,10 @@ def main():
             if command["op"] == "stop":
                 print(json.dumps({"events": cdp.events}))
                 return
-            answer = {"id": command["id"], "at": round(time.time(), 3), **run(cdp, command)}
+            try:
+                answer = {"id": command["id"], "at": round(time.time(), 3), **run(cdp, command)}
+            except Exception as error:  # the test must get an answer, whatever happened
+                answer = {"id": command["id"], "at": round(time.time(), 3), "error": repr(error)}
             with open("/tmp/probe.ack", "a") as handle:
                 handle.write(json.dumps(answer) + "\n")
 
