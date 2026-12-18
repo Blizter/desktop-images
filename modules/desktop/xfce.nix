@@ -348,6 +348,7 @@ let
   );
 
   # ---- The session ---------------------------------------------------------------------------
+  preStart = cfg.hooks.preStart;
   stateEnv = ''. "''${RUNTIME_DIRECTORY:-''${XDG_RUNTIME_DIR:-/run/windbreak-desktop}}/session.env"'';
   logout = pkgs.writeShellApplication {
     name = "windbreak-desktop-logout";
@@ -368,9 +369,15 @@ let
       coreutils
       dbus
       findutils
+      gawk
       gnugrep
+      gnused
+      libnotify
       logout
+      procps
+      systemd
       xfce4-session
+      xhost
       xorg-server
       xset
     ];
@@ -418,22 +425,179 @@ let
         fi
       '') cfg.homeDefaults)}
 
+      ${preStart}
+
+      # Written when the session ended in an orderly way: every application *exited* after SIGTERM
+      # within the stop budget. It does not say they exited cleanly: Element's Electron process
+      # ends with SIGILL on SIGTERM (seen in every test run) and still counts. Removed at the start of
+      # the next session, so that a session that dies any other way leaves none.
+      marker="$HOME/.local/state/windbreak/clean-stop"
+      rm -f "$marker"
+      orderly=0
+
       xorg_pid="" session_pid="" bus_pid=""
+      service_pids=() essential_pids=() service_names=()
+      budget=${toString config.windbreak.session.stopBudget}
+      deadline=0
+      finished=0
+      # Hooks that start a daemon of their own (the keyring) put its pid in this file: the stop
+      # spares it while the applications save, and ends it just before the bus.
+      export WINDBREAK_KEEP_PIDS="$XDG_RUNTIME_DIR/keep.pids"
+      : >"$WINDBREAK_KEEP_PIDS"
+
+      # The seconds since the script began, to see where a stop spends its budget.
+      # While a session ends, the same lines go to a file in the home (the VM has no shell and a stop
+      # leaves no journal behind: this is how a stop is looked at afterwards).
+      stop_log="$HOME/.local/state/windbreak/last-stop.log"
+      stop_logging=0
+      begin_stop_log() {
+        if [ "$stop_logging" -eq 0 ]; then
+          mkdir -p "$(dirname "$stop_log")" 2>/dev/null && : >"$stop_log" 2>/dev/null && stop_logging=1
+        fi
+        return 0
+      }
+      say() {
+        local line="windbreak-desktop-session: [$SECONDS s] $*"
+        echo "$line" >&2
+        if [ "$stop_logging" -eq 1 ]; then echo "$line" >>"$stop_log" 2>/dev/null || true; fi
+      }
+
+      # Wait up to $1 seconds, and never past the stop deadline, for the given pids to be gone.
+      wait_gone() {
+        local limit=$1 pid alive until
+        shift
+        until=$((SECONDS + limit))
+        if [ "$deadline" -gt 0 ] && [ "$until" -gt "$deadline" ]; then until=$deadline; fi
+        while [ "$SECONDS" -lt "$until" ]; do
+          alive=0
+          for pid in "$@"; do
+            if kill -0 "$pid" 2>/dev/null; then alive=1; fi
+          done
+          if [ "$alive" -eq 0 ]; then return 0; fi
+          sleep 0.2
+        done
+        return 1
+      }
+
+      # Every process of this unit (its cgroup).
+      unit_pids() {
+        local cgroup
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
+        cat "/sys/fs/cgroup''${cgroup}/cgroup.procs"
+      }
+
+      # The processes of this unit that are applications: everything in its cgroup except this
+      # script, X, the bus, the services and the daemons hooks asked to keep, with what they
+      # started. (xfce4-session and what it started are applications.)
+      application_pids() {
+        local kept=() keep_roots
+        mapfile -t kept <"$WINDBREAK_KEEP_PIDS" || true
+        keep_roots="$xorg_pid $bus_pid ''${service_pids[*]:-} ''${kept[*]:-}"
+        {
+          ps -eo pid=,ppid= | awk -v roots="$keep_roots" -v me="$$" -v session="$session_pid" '
+            { parent[$1] = $2; all[NR] = $1 }
+            END {
+              n = split(roots, r, " ")
+              for (i = 1; i <= n; i++) keep[r[i]] = 1
+              keep[me] = 1
+              for (i in all) if (parent[all[i]] == me && all[i] != session) keep[all[i]] = 1
+              do {
+                changed = 0
+                for (i in all) { p = all[i]; if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; changed = 1 } }
+              } while (changed)
+              for (p in keep) print "keep", p
+            }'
+          unit_pids | sed 's/^/proc /'
+        } | awk '$1 == "keep" { keep[$2] = 1 } $1 == "proc" && !($2 in keep) { print $2 }'
+      }
+
+      # The end of a session, whichever way it comes: let the applications close with SIGTERM
+      # (those that save on it do), then the services, the keyring, the bus and X. Every wait is
+      # bounded by the stop budget; what is left when it ends is killed by the unit (KillMode=mixed).
+      finish() {
+        [ "$finished" -eq 0 ] || return 0
+        finished=1
+        begin_stop_log
+        local began=$SECONDS pid comm apps=() kept=()
+        local spared=" ${lib.concatStringsSep " " cfg.keepOnStop} "
+        if [ "$deadline" -eq 0 ]; then deadline=$((SECONDS + budget)); fi
+        say "processes of the unit: $(ps -o pid=,ppid=,comm= -p "$(unit_pids | paste -sd,)" | awk '{ printf "%s/%s/%s ", $1, $2, $3 }')"
+        while read -r pid; do
+          [ -r "/proc/$pid/comm" ] || continue
+          read -r comm <"/proc/$pid/comm" || continue
+          case $spared in *" $comm "*) continue ;; esac
+          say "SIGTERM application $pid ($comm)"
+          apps+=("$pid")
+          kill -TERM "$pid" 2>/dev/null || true
+        done < <(application_pids)
+        # The applications get what the budget leaves after the services, the keyring, the bus and X
+        # (8 s), but at least 5 s: Element (Electron) took about 10 s to exit in the test, and over 12 s once, on a loaded host.
+        local apps_wait=$((deadline - SECONDS - 8))
+        if [ "$apps_wait" -lt 5 ]; then apps_wait=5; fi
+        if [ "''${#apps[@]}" -gt 0 ] && ! wait_gone "$apps_wait" "''${apps[@]}"; then
+          for pid in "''${apps[@]}"; do
+            if kill -0 "$pid" 2>/dev/null; then
+              say "still running after SIGTERM: $pid ($(cat "/proc/$pid/comm" 2>/dev/null))"
+              orderly=0
+            fi
+          done
+        fi
+        say "stopping the services"
+        for pid in "''${service_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        wait_gone 3 "''${service_pids[@]}" || true
+        mapfile -t kept <"$WINDBREAK_KEEP_PIDS" || true
+        for pid in "''${kept[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        if [ "''${#kept[@]}" -gt 0 ]; then wait_gone 1 "''${kept[@]}" || true; fi
+        say "stopping the bus and X"
+        for pid in "$bus_pid" "$xorg_pid"; do
+          if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
+        done
+        wait_gone 3 "$bus_pid" "$xorg_pid" || true
+        # Whatever is left (a hook's sleeping child): the unit would wait for it, with KillMode=mixed,
+        # until its stop timeout.
+        local rest=()
+        while read -r pid; do
+          if [ "$pid" != "$$" ]; then rest+=("$pid"); fi
+        done < <(unit_pids)
+        if [ "''${#rest[@]}" -gt 0 ]; then
+          kill -TERM "''${rest[@]}" 2>/dev/null || true
+          wait_gone 1 "''${rest[@]}" || kill -KILL "''${rest[@]}" 2>/dev/null || true
+        fi
+        if [ "$orderly" -eq 1 ] && [ "$SECONDS" -lt "$deadline" ]; then
+          mkdir -p "$(dirname "$marker")"
+          date -u +%Y-%m-%dT%H:%M:%SZ >"$marker"
+        fi
+        say "the session is down, $((SECONDS - began)) s after its end began (orderly: $orderly)"
+      }
       cleanup() {
         trap - EXIT
-        # shellcheck disable=SC2086 # empty ones must vanish
-        for pid in $session_pid $bus_pid $xorg_pid; do kill "$pid" 2>/dev/null || true; done
+        finish
         wait 2>/dev/null || true
       }
       trap cleanup EXIT
-      # A stop request: let Xfce log out, and give it the stop budget before the cleanup above.
+
+      # A stop request: the operator stops a VM by pressing its ACPI power button (Incus
+      # `system_powerdown`: the VM has no shell for it and no agent), which logind turns into a
+      # poweroff (HandlePowerKey below), and systemd then stops this unit; `systemctl stop` of the
+      # unit comes here too. Warn, ask the applications to close and the session to end, then finish().
       stop() {
         trap "" TERM INT
-        windbreak-desktop-logout || true
-        for _ in $(seq ${toString (config.windbreak.session.stopBudget * 2)}); do
-          kill -0 "$session_pid" 2>/dev/null || break
-          sleep 0.5
-        done
+        deadline=$((SECONDS + budget))
+        begin_stop_log
+        say "stop requested: asking the session to end (budget $budget s)"
+        if timeout 3 notify-send -u critical -t 0 "This desktop is closing now" \
+          "Applications are being asked to save and close. What you saved in your home folder is kept."; then
+          say "warning shown"
+        else
+          say "warning not shown"
+        fi
+        timeout 5 windbreak-desktop-logout || say "the log-out request failed"
+        say "log-out requested"
+        if [ -n "$session_pid" ] && wait_gone 8 "$session_pid"; then
+          say "xfce4-session ended"
+        else
+          say "xfce4-session did not end within 8 s"
+        fi
         exit 0
       }
 
@@ -443,7 +607,7 @@ let
       for _ in $(seq 100); do xset q >/dev/null 2>&1 && break; sleep 0.1; done
       xset q >/dev/null || { cat "$XDG_RUNTIME_DIR/xorg.log" >&2; exit 1; }
       xset s off s noblank -dpms
-
+      ${lib.concatMapStrings (user: "xhost +SI:localuser:${user} >/dev/null\n      ") cfg.xUsers}
       # The socket lives in the runtime directory: the unit has a private /tmp.
       dbus-daemon --session --fork --address="unix:path=$XDG_RUNTIME_DIR/bus" --print-address=3 --print-pid=4 \
         3>"$XDG_RUNTIME_DIR/bus-address" 4>"$XDG_RUNTIME_DIR/bus-pid"
@@ -458,29 +622,43 @@ let
       done >"$XDG_RUNTIME_DIR/session.env"
 
       ${lib.optionalString (cfg.hooks.keyring != null) ''
-        # P2 hook: unlock the keyring before any application asks for a secret.
+        # Unlock the keyring before any application asks for a secret.
         ${cfg.hooks.keyring}
       ''}
       ${lib.optionalString (cfg.hooks.sessionEnd != null) ''
-        # P2 hook: the warnings before the session's end (notify-send), detached.
+        # The warnings before the session's end (notify-send), detached.
         ${cfg.hooks.sessionEnd} &
       ''}
+      ${lib.concatMapStrings (service: ''
+        ${service.command} &
+        service_pids+=($!)
+        service_names+=(${lib.escapeShellArg service.name})
+        ${lib.optionalString service.essential "essential_pids+=($!)"}
+      '') cfg.hooks.services}
 
       trap stop TERM INT
       xfce4-session &
       session_pid=$!
+      orderly=1
       status=0
-      wait "$session_pid" || status=$?
-      if ! kill -0 "$xorg_pid" 2>/dev/null; then
-        echo "windbreak-desktop-session: X exited" >&2
-        exit 1
+      # The session ends when xfce4-session does (a log-out), or when X or an essential service dies.
+      wait -n "$session_pid" "$xorg_pid" "''${essential_pids[@]}" || status=$?
+      if ! kill -0 "$session_pid" 2>/dev/null; then
+        say "xfce4-session ended"
+      else
+        for index in "''${!service_pids[@]}"; do
+          if ! kill -0 "''${service_pids[$index]}" 2>/dev/null; then say "service ''${service_names[$index]} exited"; fi
+        done
+        if ! kill -0 "$xorg_pid" 2>/dev/null; then say "X exited"; fi
+        orderly=0
+        status=1
       fi
       exit "$status"
     '';
   };
 in
 {
-  imports = [ ../device/options.nix ];
+  imports = [ ../device/options.nix ./hooks.nix ];
 
   options.windbreak.desktop = {
     enable = lib.mkEnableOption "the Xfce desktop on Xorg's dummy driver";
@@ -550,16 +728,57 @@ in
       default = { };
       description = "Autostart entries: file name without .desktop, and its content.";
     };
+    xUsers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Local users that may connect to the X server (xhost +SI:localuser:NAME), for the agent that reads the idle time.";
+    };
+    keepOnStop = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "xfconfd" "dconf-service" "xfce4-notifyd" ];
+      description = ''
+        Process names (the kernel's 15 characters) the stop sequence spares while the applications
+        close: the settings services they write to and the notification service. They end with the
+        bus, after the applications. (Daemons a hook starts are spared through $WINDBREAK_KEEP_PIDS.)
+      '';
+    };
     hooks = {
       keyring = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
         default = null;
-        description = "P2: a program run in the session after the bus is up and before Xfce starts (keyring unlock).";
+        description = ''
+          A program run in the session after the bus is up and before Xfce starts (keyring unlock).
+          A daemon it leaves running appends its pid to $WINDBREAK_KEEP_PIDS: the stop sequence
+          spares it while the applications save and ends it just before the bus.
+        '';
       };
       sessionEnd = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
         default = null;
-        description = "P2: the session-end warning program, started detached (it uses notify-send).";
+        description = "The session-end warning program, started detached (it uses the notification service).";
+      };
+      preStart = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Shell lines run as uid 1000 before X starts, with HOME set (settings merged into the home).";
+      };
+      services = lib.mkOption {
+        type = lib.types.listOf (lib.types.submodule {
+          options = {
+            name = lib.mkOption { type = lib.types.str; };
+            command = lib.mkOption {
+              type = lib.types.path;
+              description = "A program run in the foreground of its own process, started in this order after X, the bus and the hooks.";
+            };
+            essential = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "When it exits, the session ends.";
+            };
+          };
+        });
+        default = [ ];
+        description = "Programs that run beside the Xfce session (streaming, audio, the agent). They get SIGTERM after the applications have closed.";
       };
     };
   };
@@ -573,6 +792,10 @@ in
       {
         assertion = !config.services.xserver.desktopManager.xfce.enable;
         message = "windbreak.desktop starts Xfce itself; do not enable the NixOS Xfce module.";
+      }
+      {
+        assertion = lib.all (name: lib.stringLength name <= 15) cfg.keepOnStop;
+        message = "windbreak.desktop.keepOnStop names are matched against the kernel's process names, of at most 15 characters.";
       }
       {
         assertion = cfg.launchers != [ ];
@@ -618,7 +841,11 @@ in
     # A streamed desktop never blanks, locks, suspends or hibernates; nothing here asks it to.
     powerManagement.enable = false;
     services.logind.settings.Login = {
-      HandlePowerKey = "ignore";
+      # The operator's graceful stop is an ACPI power-button press: it must run the orderly stop
+      # (systemd stops windbreak-desktop.service, then unmounts the home) and power the VM off.
+      # Nothing else in the session reads the key (no xfce4-power-manager).
+      HandlePowerKey = "poweroff";
+      HandleRebootKey = "poweroff";
       HandleSuspendKey = "ignore";
       HandleHibernateKey = "ignore";
       HandleLidSwitch = "ignore";
@@ -636,7 +863,9 @@ in
     # The X server compiles keymaps into /var/lib/xkb; the system is read-only for the session.
     systemd.tmpfiles.rules = [ "L+ /var/lib/xkb - - - - /tmp/xkb" ];
 
-    # The W0 placeholder is replaced by the session (P2 owns this unit and moves these lines).
+    # The session replaces the W0 placeholder. Stopping the unit sends SIGTERM to the script alone
+    # (KillMode=mixed): its stop sequence closes the applications, then everything else, inside
+    # windbreak.session.stopBudget; the unit's own timeout (60 s) is the backstop.
     systemd.services.windbreak-desktop = lib.mkIf config.windbreak.session.enable {
       description = lib.mkForce "windbreak desktop: Xorg on the dummy driver and Xfce";
       serviceConfig = {

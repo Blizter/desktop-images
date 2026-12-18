@@ -132,7 +132,7 @@ in
       description = "Fail instead of using the system disk when the operator's second disk is absent.";
     };
     stopBudget = lib.mkOption {
-      type = lib.types.int;
+      type = lib.types.ints.positive;
       default = 25;
       description = "Seconds reserved for the desktop's own stop sequence.";
     };

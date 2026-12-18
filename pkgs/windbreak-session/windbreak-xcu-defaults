@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Add default settings to a LibreOffice user profile (registrymodifications.xcu).
+
+Usage: windbreak-xcu-defaults FILE PATH:NAME=VALUE ...
+
+An item the file already holds (same path and name) is left as it is: the user's choice, or what
+LibreOffice wrote itself, wins. A missing file is created. Used at each session start, so that
+a home from an older image gets the defaults a new image ships.
+
+A file that is empty or is not a registrymodifications file (a power cut in the middle of
+LibreOffice's write leaves one) is moved aside to FILE.broken, with a warning, and a new one is made:
+the session must start, and LibreOffice would discard such a file anyway. Whatever else fails here is
+a warning too: this program never ends the session.
+"""
+
+import os
+import re
+import sys
+import xml.etree.ElementTree as ElementTree
+
+HEADER = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+    'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+)
+FOOTER = "</oor:items>\n"
+
+
+def warn(message):
+    print(f"windbreak-xcu-defaults: {message}", file=sys.stderr)
+
+
+def load(path):
+    """The file's text, or a fresh empty profile when there is none or it is broken."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return HEADER + FOOTER
+    except (OSError, UnicodeDecodeError) as error:
+        text, reason = "", f"unreadable ({error})"
+    else:
+        try:
+            root = ElementTree.fromstring(text)
+            reason = None if root.tag.endswith("}items") or root.tag == "items" else "not a registrymodifications file"
+        except ElementTree.ParseError as error:
+            reason = f"not well-formed ({error})"
+    if reason is None:
+        return text
+    aside = path + ".broken"
+    try:
+        os.replace(path, aside)
+        warn(f"{path} is {reason}: moved to {aside}, starting a new one")
+    except OSError as error:
+        warn(f"{path} is {reason} and could not be moved aside ({error}): starting a new one over it")
+    return HEADER + FOOTER
+
+
+def main(argv):
+    if len(argv) < 3:
+        sys.exit(__doc__)
+    path = argv[1]
+    text = load(path)
+    added = ""
+    for spec in argv[2:]:
+        key, _, value = spec.partition("=")
+        item_path, _, name = key.rpartition(":")
+        if not item_path or not name:
+            sys.exit(f"windbreak-xcu-defaults: bad setting {spec!r}")
+        present = re.search(
+            r'<item oor:path="%s"><prop oor:name="%s"' % (re.escape(item_path), re.escape(name)), text
+        )
+        if not present:
+            added += (
+                f'<item oor:path="{item_path}"><prop oor:name="{name}" oor:op="fuse">'
+                f"<value>{value}</value></prop></item>\n"
+            )
+    if added:
+        text = text.replace(FOOTER.strip(), added + FOOTER.strip(), 1)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temporary = path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except OSError as error:
+        warn(f"could not write {path} ({error}): LibreOffice starts with its own defaults")
+
+
+if __name__ == "__main__":
+    main(sys.argv)
