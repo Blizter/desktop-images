@@ -332,8 +332,8 @@ let
       # The stand-in realm's token for the allowed subject opens a session (the probe below signs in with
       # it); no token, a made-up
       # token, basic credentials and the JWT backend (a published development key) do not.
-      def login(args, query="?auth=oidc"):
-          answer = streaming.succeed(f"fetch -X POST {args} https://127.0.0.1:8443/session/login{query}").split("\n")
+      def login(args, scheme="oidc"):
+          answer = streaming.succeed(f"fetch -X POST {args} https://127.0.0.1:8443/session/login?auth={scheme}").split("\n")
           return answer[0].strip(), " ".join(answer[1:]).strip()
 
       codes = {
@@ -347,8 +347,8 @@ let
           "token with alg none": login(f"-H 'Authorization: Bearer {open('${idp}/token-alg-none').read().strip()}'"),
           "token HS256 keyed with the public key": login(f"-H 'Authorization: Bearer {open('${idp}/token-hs256').read().strip()}'"),
           "token signed by a foreign key with the right kid": login(f"-H 'Authorization: Bearer {open('${idp}/token-foreign-key').read().strip()}'"),
-          "basic login": login("-u admin:admin", "?auth=basic"),
-          "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "?auth=jwt"),
+          "basic login": login("-u nobody:wrong", "basic"),
+          "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "jwt"),
       }
       for label, answer in codes.items():
           print(f"AUTH {label}: {answer}")
