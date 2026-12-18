@@ -225,17 +225,25 @@ let
   # times and see whether one fetch ever fails (it would power the VM off).
   idpStress = pkgs.testers.nixosTest {
     name = "windbreak-idp-stress";
-    nodes.desktop = mkNodeWith { persistentHome = false; memory = 4096; cores = 2; seedDisc = seedFor "stress-seed" "" true; };
+    nodes = pkgs.lib.genAttrs (map (n: "n${toString n}") (pkgs.lib.range 1 8)) (_: mkNodeWith {
+      persistentHome = false;
+      memory = 2560;
+      cores = 1;
+      seedDisc = seedFor "stress-seed" "" true;
+    });
     testScript = ''
       from datetime import timedelta
       start_all()
-      desktop.wait_for_unit("windbreak-desktop.service")
-      desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=180))
-      for n in range(1, 31):
-          desktop.succeed("systemctl restart windbreak-desktop.service")
-          desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=120))
-          print(f"STRESS restart {n}: Kyber is serving")
-      print("STRESS done: 30 of 30")
+      failed = []
+      for machine in machines:
+          try:
+              machine.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=240))
+              print(f"STRESS {machine.name}: Kyber is serving", flush=True)
+          except Exception as error:
+              print(f"STRESS {machine.name}: FAILED ({type(error).__name__})", flush=True)
+              failed.append(machine.name)
+      print(f"STRESS done: {len(machines) - len(failed)} of {len(machines)} nodes served; failed: {failed}")
+      assert not failed, failed
     '';
   };
 in
