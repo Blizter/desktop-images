@@ -33,6 +33,26 @@ from browser_probe import Cdp  # noqa: E402
 # The client sets the canvas's CSS size on "canvas_resized": that is the moment a user sees the change.
 OBSERVER = """
 window.__probeResizes = [];
+// Decoder counters (read-only wrapper): configures, chunks given, frames out and their size, errors.
+window.__probeDecoder = {configure: 0, decode: 0, key: 0, output: 0, error: 0, last: null, codec: null, thrown: null};
+if (window.VideoDecoder) {
+  const Real = window.VideoDecoder;
+  window.VideoDecoder = class extends Real {
+    constructor(init) {
+      const d = window.__probeDecoder;
+      super({
+        output: f => { d.output++; d.last = f.codedWidth + 'x' + f.codedHeight + '@' + Date.now(); init.output(f); },
+        error: e => { d.error++; d.thrown = String(e); init.error(e); },
+      });
+    }
+    configure(c) { window.__probeDecoder.configure++; window.__probeDecoder.codec = c.codec; return super.configure(c); }
+    decode(chunk) {
+      const d = window.__probeDecoder;
+      d.decode++; if (chunk.type === 'key') d.key++;
+      try { return super.decode(chunk); } catch (e) { d.thrown = String(e); throw e; }
+    }
+  };
+}
 new MutationObserver(() => {
   const c = document.getElementById('canvas');
   if (!c) return;
@@ -52,6 +72,7 @@ SCRIPT = """
     canvases: [...document.querySelectorAll('canvas')].map(c => ({w: c.width, h: c.height})),
     rect: r ? [r.left, r.top, r.width, r.height] : null,
     resizes: (window.__probeResizes || []).slice(-3),
+    decoder: window.__probeDecoder || null,
     text: document.body.innerText.slice(0, 120),
   });
 })()

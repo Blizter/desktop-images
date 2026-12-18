@@ -1,0 +1,304 @@
+diff --git a/src/filter.c b/src/filter.c
+index e59ab5c..4153169 100644
+--- a/src/filter.c
++++ b/src/filter.c
+@@ -20,6 +20,7 @@
+ 
+ #include <libavutil/time.h>
+ #include <libavutil/avstring.h>
++#include <libavutil/pixdesc.h>
+ #include <libavfilter/buffersink.h>
+ 
+ #include <libtxproto/filter.h>
+@@ -343,7 +344,11 @@ int sp_init_filter_single(AVBufferRef *ctx_ref, const char *name, const char *fi
+ {
+     FilterContext *ctx = (FilterContext *)ctx_ref->data;
+     ctx->direct_filter = 1;
+-    ctx->graph_str = filt;
++    /* Our own copy: the caller's string may be freed once this returns, and a
++     * rebuild (reconfigure_graph) parses it again. */
++    ctx->graph_str = av_strdup(filt);
++    if (!ctx->graph_str)
++        return AVERROR(ENOMEM);
+     ctx->graph_opts = graph_opts;
+     ctx->direct_filter_fmt = req_fmt;
+     ctx->direct_filter_opts = opts;
+@@ -362,7 +367,9 @@ int sp_init_filter_graph(AVBufferRef *ctx_ref, const char *name, const char *gra
+ {
+     FilterContext *ctx = (FilterContext *)ctx_ref->data;
+     ctx->direct_filter = 0;
+-    ctx->graph_str = graph;
++    ctx->graph_str = av_strdup(graph);
++    if (!ctx->graph_str)
++        return AVERROR(ENOMEM);
+     ctx->graph_opts = graph_opts;
+     ctx->device_type = derive_device;
+     ctx->in_pad_names = in_pad_names;
+@@ -394,7 +401,9 @@ static void attempt_derive_device(FilterContext *ctx, AVBufferRef *frames_ref)
+     }
+ }
+ 
+-static int init_pads(FilterContext *ctx)
++/* fmt_frame, if set, configures fmt_pad instead of a frame peeked from its FIFO
++ * (a graph rebuilt for a frame already taken from it) */
++static int init_pads(FilterContext *ctx, FilterPad *fmt_pad, AVFrame *fmt_frame)
+ {
+     int err = 0;
+ 
+@@ -442,7 +451,7 @@ static int init_pads(FilterContext *ctx)
+ 
+         sp_log(ctx, SP_LOG_VERBOSE, "Getting a frame to configure pad \"%s\"...\n",
+                pad->name);
+-        AVFrame *in_fmt = sp_frame_fifo_peek(pad->fifo);
++        AVFrame *in_fmt = pad == fmt_pad ? fmt_frame : sp_frame_fifo_peek(pad->fifo);
+         pad->in_fmt = av_frame_alloc();
+         av_frame_copy_props(pad->in_fmt, in_fmt);
+ 
+@@ -450,7 +459,8 @@ static int init_pads(FilterContext *ctx)
+         AVBufferSrcParameters *params = av_buffersrc_parameters_alloc();
+         if (!params) {
+             err = AVERROR(ENOMEM);
+-            av_frame_free(&in_fmt);
++            if (in_fmt != fmt_frame)
++                av_frame_free(&in_fmt);
+             goto error;
+         }
+ 
+@@ -475,7 +485,8 @@ static int init_pads(FilterContext *ctx)
+             filter_name = "buffer";
+         }
+ 
+-        av_frame_free(&in_fmt);
++        if (in_fmt != fmt_frame)
++            av_frame_free(&in_fmt);
+ 
+         const AVFilter *filter = avfilter_get_by_name(filter_name);
+         if (filter) {
+@@ -517,6 +528,8 @@ error:
+     return err;
+ }
+ 
++static int reconfigure_graph(FilterContext *ctx, FilterPad *pad, AVFrame *frame);
++
+ static int push_input_pads(FilterContext *ctx, int *flush, int opportunistically)
+ {
+     int err = 0, ret, push_flags;
+@@ -574,6 +587,17 @@ static int push_input_pads(FilterContext *ctx, int *flush, int opportunistically
+                 FormatExtraData *fe = (FormatExtraData *)in_frame->opaque_ref->data;
+                 sp_log(ctx, SP_LOG_TRACE, "Giving frame to input pad \"%s\", pts = %f\n",
+                        in_pad->name, av_q2d(fe->time_base) * in_frame->pts);
++
++                AVFilterLink *link = in_pad->buffer->outputs[0];
++                if (in_pad->type == AVMEDIA_TYPE_VIDEO &&
++                    (in_frame->width != link->w || in_frame->height != link->h ||
++                     in_frame->format != link->format)) {
++                    ret = reconfigure_graph(ctx, in_pad, in_frame);
++                    if (ret < 0) {
++                        av_frame_free(&in_frame);
++                        return ret;
++                    }
++                }
+             }
+ 
+             /* Takes ownership of in_frame */
+@@ -764,21 +788,9 @@ fail:
+     return NULL;
+ }
+ 
+-static int sp_filter_init_graph(FilterContext *ctx)
++static int config_graph(FilterContext *ctx)
+ {
+     int err = 0;
+-    if (!ctx->graph)
+-        err = re_create_filtering(ctx, 1);
+-
+-    if (err)
+-        return err;
+-
+-    err = sp_eventlist_dispatch(ctx, ctx->events, SP_EVENT_ON_CONFIG, NULL);
+-    if (err < 0)
+-        return err;
+-
+-    if ((err = init_pads(ctx)))
+-        return err;
+ 
+     if (!ctx->hw_device_ref && ctx->device_type != AV_HWDEVICE_TYPE_NONE) {
+         err = av_hwdevice_ctx_create(&ctx->hw_device_ref, ctx->device_type,
+@@ -820,6 +832,50 @@ static int sp_filter_init_graph(FilterContext *ctx)
+     return err;
+ }
+ 
++static int sp_filter_init_graph(FilterContext *ctx)
++{
++    int err = 0;
++    if (!ctx->graph)
++        err = re_create_filtering(ctx, 1);
++
++    if (err)
++        return err;
++
++    err = sp_eventlist_dispatch(ctx, ctx->events, SP_EVENT_ON_CONFIG, NULL);
++    if (err < 0)
++        return err;
++
++    if ((err = init_pads(ctx, NULL, NULL)))
++        return err;
++
++    return config_graph(ctx);
++}
++
++/* A video frame whose size or format differs from what the graph was configured
++ * with (a display resized): libavfilter cannot change a configured link, and
++ * filters such as format or scale would keep producing the old size, so the
++ * graph is built again around this frame. Frames still inside the old graph are
++ * dropped. Called with ctx->lock held. */
++static int reconfigure_graph(FilterContext *ctx, FilterPad *pad, AVFrame *frame)
++{
++    AVFilterLink *link = pad->buffer->outputs[0];
++    sp_log(ctx, SP_LOG_INFO, "Input pad \"%s\" changed from %ix%i %s to %ix%i %s, "
++           "rebuilding the graph\n", pad->name, link->w, link->h,
++           av_get_pix_fmt_name(link->format), frame->width, frame->height,
++           av_get_pix_fmt_name(frame->format));
++
++    free_graph(ctx);
++
++    int err = re_create_filtering(ctx, 0);
++    if (err < 0)
++        return err;
++
++    if ((err = init_pads(ctx, pad, frame)))
++        return err;
++
++    return config_graph(ctx);
++}
++
+ static int filter_ioctx_ctrl_cb(AVBufferRef *event_ref, void *callback_ctx,
+                                void *_ctx, void *dep_ctx, void *data)
+ {
+@@ -946,6 +1002,7 @@ static void filter_free(void *opaque, uint8_t *data)
+ 
+     av_dict_free(&ctx->direct_filter_opts);
+     av_dict_free(&ctx->graph_opts);
++    av_free((void *)ctx->graph_str);
+ 
+     sp_class_free(ctx);
+     av_free(ctx);
+diff --git a/src/iosys_xcb.c b/src/iosys_xcb.c
+index aa600db..e46384a 100644
+--- a/src/iosys_xcb.c
++++ b/src/iosys_xcb.c
+@@ -71,6 +71,10 @@ typedef struct XCBCapture {
+ 
+     int dropped_frames;
+ 
++    /* The root window's size at the last frame, and BadMatch errors in a row */
++    uint16_t root_w, root_h;
++    int bad_matches;
++
+     int64_t epoch;
+     int64_t next_frame_ts;
+     int64_t frame_delay;
+@@ -185,6 +189,8 @@ static int pixfmt_from_pixmap_format(XCBCtx *ctx, int depth,
+     return AVERROR(EINVAL);
+ }
+ 
++static void update_entries(XCBCtx *ctx);
++
+ static void *xcb_thread(void *s)
+ {
+     int err = 0;
+@@ -217,7 +223,25 @@ static void *xcb_thread(void *s)
+             goto end;
+         }
+ 
+-        fsize = (entry->width * entry->height * bpp) / 8;
++        /* The screen changed size (RandR): read the monitors now rather than at
++         * the next poll (up to 1 s), so the capture follows at once and does not
++         * ask for a rectangle the screen no longer has. */
++        if (priv->root_w && (geo_r->width != priv->root_w || geo_r->height != priv->root_h)) {
++            sp_log(entry, SP_LOG_INFO, "Screen changed from %ix%i to %ix%i\n",
++                   priv->root_w, priv->root_h, geo_r->width, geo_r->height);
++            update_entries(ctx);
++        }
++        priv->root_w = geo_r->width;
++        priv->root_h = geo_r->height;
++
++        /* The monitor update thread writes these under ctx->lock: one
++         * consistent rectangle per frame. */
++        pthread_mutex_lock(&ctx->lock);
++        int cap_x = entry->x, cap_y = entry->y;
++        int cap_w = entry->width, cap_h = entry->height;
++        pthread_mutex_unlock(&ctx->lock);
++
++        fsize = (cap_w * cap_h * bpp) / 8;
+ 
+         err = alloc_buffer_pool(ctx, priv, fsize, &out_buf);
+         if (err < 0)
+@@ -231,26 +255,34 @@ static void *xcb_thread(void *s)
+         seg = (xcb_shm_seg_t)(uintptr_t)av_buffer_pool_buffer_get_opaque(out_buf);
+ 
+         img_c = xcb_shm_get_image(ctx->con, priv->drawable,
+-                                  entry->x, entry->y, entry->width, entry->height, ~0,
++                                  cap_x, cap_y, cap_w, cap_h, ~0,
+                                   XCB_IMAGE_FORMAT_Z_PIXMAP, seg, 0);
+         img_r = xcb_shm_get_image_reply(ctx->con, img_c, &xerr);
+ 
+         xcb_flush(ctx->con);
+ 
+         if (xerr) {
+-            sp_log(entry, SP_LOG_ERROR,
+-                   "Cannot get the image data "
+-                   "event_error: response_type:%u error_code:%u "
+-                   "sequence:%u resource_id:%u minor_code:%u major_code:%u.\n",
+-                   xerr->response_type, xerr->error_code,
+-                   xerr->sequence, xerr->resource_id,
+-                   xerr->minor_code, xerr->major_code);
+-
+             uint8_t error_code = xerr->error_code;
++            /* BadMatch: the rectangle is outside the screen, which shrank
++             * between the geometry and the image. Logged once per burst. */
++            if (error_code != 8 || !priv->bad_matches++)
++                sp_log(entry, error_code == 8 ? SP_LOG_WARN : SP_LOG_ERROR,
++                       "Cannot get the image data "
++                       "event_error: response_type:%u error_code:%u "
++                       "sequence:%u resource_id:%u minor_code:%u major_code:%u.\n",
++                       xerr->response_type, xerr->error_code,
++                       xerr->sequence, xerr->resource_id,
++                       xerr->minor_code, xerr->major_code);
++
+             free(xerr);
+             av_frame_free(&frame);
++            av_buffer_unref(&out_buf);
+ 
+             if (error_code == 8 /* BadMatch */) {
++                /* Re-read the monitors and back off a little instead of
++                 * asking again at once. */
++                update_entries(ctx);
++                av_usleep(10000);
+                 free(geo_r);
+                 geo_c = xcb_get_geometry(ctx->con, priv->win);
+                 continue;
+@@ -262,14 +294,20 @@ static void *xcb_thread(void *s)
+ 
+         free(img_r);
+ 
++        if (priv->bad_matches) {
++            sp_log(entry, SP_LOG_INFO, "Capturing %ix%i again after %i BadMatch errors\n",
++                   cap_w, cap_h, priv->bad_matches);
++            priv->bad_matches = 0;
++        }
++
+         int64_t ts = av_gettime_relative();
+-        frame->width       = entry->width;
+-        frame->height      = entry->height;
++        frame->width       = cap_w;
++        frame->height      = cap_h;
+         frame->format      = pixfmt;
+         frame->pts         = ts - priv->epoch;
+         frame->time_base   = AV_TIME_BASE_Q;
+         frame->data[0]     = (uint8_t *)out_buf->data;
+-        frame->linesize[0] = entry->width * bpp / 8;
++        frame->linesize[0] = cap_w * bpp / 8;
+         frame->buf[0]      = out_buf;
+ 
+         frame->opaque_ref = av_buffer_allocz(sizeof(FormatExtraData));

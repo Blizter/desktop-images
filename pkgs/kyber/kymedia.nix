@@ -160,6 +160,9 @@ stdenv.mkDerivation {
     patch --fuzz=0 -d kymedia/subprojects/txproto -p1 < ${patches.txproto}
     grep -q 'dependency signal under event->lock' kymedia/subprojects/txproto/src/utils.c
     echo "kymedia: txproto-lost-wakeup.patch applied"
+    # work/patches/txproto-resize.patch (spike): the filter graph is rebuilt on a frame-size change.
+    patch --fuzz=0 -d kymedia/subprojects/txproto -p1 < ${patches.txprotoResize}
+    grep -q 'rebuilding the graph' kymedia/subprojects/txproto/src/filter.c
   '';
 
   buildPhase = ''

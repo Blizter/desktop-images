@@ -138,6 +138,9 @@ WORKDIR /src/kysdk/kymedia
 COPY work/patches/txproto-lost-wakeup.patch /tmp/
 RUN git -C subprojects/txproto apply /tmp/txproto-lost-wakeup.patch \
     && grep -q 'dependency signal under event->lock' subprojects/txproto/src/utils.c
+# Spike (patches/README.md): the filter graph is rebuilt when the screen changes size.
+COPY work/patches/txproto-resize.patch /tmp/
+RUN git -C subprojects/txproto apply /tmp/txproto-resize.patch
 RUN --mount=type=cache,id=ccache,target=/ccache \
     --mount=type=cache,id=cargo-registry-kymedia,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kymedia,target=/opt/cargo/git \

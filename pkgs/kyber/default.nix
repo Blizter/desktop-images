@@ -96,6 +96,7 @@ lib.makeScope newScope (
       webPortalLogin = ./patches/kyber-web-portal-login.patch;
       webAudioBuffer = ./patches/kyber-web-audio-buffer.patch;
       txproto = ./patches/txproto-lost-wakeup.patch;
+      txprotoResize = ./patches/txproto-resize.patch;
     };
 
     kymedia = self.callPackage ./kymedia.nix { };
