@@ -1,4 +1,4 @@
-# The work desktop, streamed by Kyber 0.29.0 with four patches (work/patches) (AGPL-3.0, built from its public source).
+# The work desktop, streamed by Kyber 0.29.0 with five patches (work/patches) (AGPL-3.0, built from its public source).
 #
 # Built from Kyber's own instructions: kyber-desktop's README ("Build", Linux) for the server and
 # kyber-web's README for the web client. Nothing in Kyber's trees is edited: kymedia is
@@ -132,6 +132,12 @@ ENV PATH=/usr/lib/ccache:$PATH CCACHE_DIR=/ccache CCACHE_MAXSIZE=10G CCACHE_BASE
 # its build-linux.sh, with the client off. The long branch.
 FROM sources AS kymedia
 WORKDIR /src/kysdk/kymedia
+# Our change to txproto (patches/README.md): a dependency is signalled under the event's lock, so
+# a wake-up cannot be lost and the video or audio pipeline start. A txproto the patch no longer
+# fits fails here (and the grep fails if git apply were ever to skip it).
+COPY work/patches/txproto-lost-wakeup.patch /tmp/
+RUN git -C subprojects/txproto apply /tmp/txproto-lost-wakeup.patch \
+    && grep -q 'dependency signal under event->lock' subprojects/txproto/src/utils.c
 RUN --mount=type=cache,id=ccache,target=/ccache \
     --mount=type=cache,id=cargo-registry-kymedia,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-kymedia,target=/opt/cargo/git \

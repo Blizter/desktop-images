@@ -99,8 +99,8 @@ a store path can be reachable without being on `PATH`.
 
 ### Kyber package (`pkgs/kyber`)
 
-`nix build .#kyber` builds Kyber 0.29.0 from source: the same pinned commits and the same four
-patches as `work/Dockerfile`, every source a fixed-output download pinned in
+`nix build .#kyber` builds Kyber 0.29.0 from source: the same pinned commits and the same five
+patches as `work/Dockerfile` (`kyber-patches`, a flake check, fails if the two copies differ), every source a fixed-output download pinned in
 `pkgs/kyber/sources.json`, so the build runs offline in the sandbox. Outputs:
 `packages.x86_64-linux.{kyber,kymedia,kynput,kyber-web,kyber-source,fixedOutputs}`,
 `overlays.kyber` (adds `pkgs.kyber`), and `checks.x86_64-linux.kyber-smoke`. How it is built, the

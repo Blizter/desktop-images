@@ -2,7 +2,7 @@
 
 Kyber is AGPL-3.0. The image builds it from the upstream release tag
 (`gitlab.com/kyber`, `KYBER_VERSION` in the Dockerfile) plus the patches here, applied with
-`git apply` in the `kynput`, `kyber` and `web` stages. Nothing else of Kyber is changed.
+`git apply` in the `kymedia`, `kynput`, `kyber` and `web` stages. Nothing else of Kyber is changed.
 
 | Patch | Applies to | What | Why |
 |-------|-----------|------|-----|
@@ -10,6 +10,7 @@ Kyber is AGPL-3.0. The image builds it from the upstream release tag
 | `kyctl-seat-takeover.patch` | `core/kyctl` (kycontroller) | With `multi_client = false`, a login by the user who already holds the seat replaces that session instead of getting 409. For 15 s after that, further logins are refused as before. Another user's login is still refused; with `multi_client = true`, nothing changes | A client that loses its network (a phone changing cell, a laptop waking up) logs in again for 10 s, but its dead session keeps the seat for up to a minute, or until its token expires if it never connected: the desktop's own user was locked out (lab, 2026-11-23). The 15 s keep a second device and the first from taking the seat from each other in turns: the one that lost it gives up |
 | `kyber-web-portal-login.patch` | `apps/kyber-web` (`ui.js`, `index.html`) | Once a handoff from a portal has connected, the page remembers that portal's address for this desktop; a later load without a handoff (a reload, a bookmark) goes there instead of showing Kyber's own login. The form lists OIDC only, without a popup. Where nothing is remembered, the page says to open the desktop from its portal | A reload dropped the user on Kyber's form: Basic and Token are off on the server, and its own OIDC login cannot return to a session's address (Keycloak takes no wildcard host). The portal's `/open/<session>` is the one login that works |
 | `kyber-web-audio-buffer.patch` | `apps/kyber-web` (`script.js`) | The first connection buffers 200 ms of audio instead of the player's default 50; an `audio_buffer` URL parameter still wins | Sound crackled while the screen was busy (a video, an event sound with a pop-up), not with a sound file on a still screen; what reached Kyber was clean (lab, 2026-11-25). A page opened by a portal builds no sidebar, so the address was the only way to set it. Costs: sound trails the picture by about 150 ms more |
+| `txproto-lost-wakeup.patch` | `kymedia/subprojects/txproto` (`src/utils.c`) | A dependency (an object waiting for another's init event) is signalled under the event's lock: `dep_done` is set and the condition broadcast with `event->lock` held. Upstream does it without, while the waiter tests and waits under it | A wake-up landing between the waiter's test and its `pthread_cond_wait` was lost: the commit thread of `kyavserver` slept for good, the video (or audio) pipeline of the session was never built and the client got no picture or no sound. Stock: 24 of 150 sessions without video, 9 without audio; patched: 0 and 0. Not fixed upstream as of Kyber 0.30.0 (txproto `d0fac6a`); drop it when a release fixes it (see the patch's header) |
 | (in the Dockerfile, `web` stage) | `apps/kyber-web` | `index.html` loads chart.js 4.5.1 (MIT) from the image instead of cdn.jsdelivr.net; the file is the same, checked by its SHA-256 | A desktop's page must work without the internet and name no third party |
 
 ## Licence
@@ -21,5 +22,7 @@ here from the web client.
 
 ## Updating Kyber
 
-A patch that no longer applies fails the build at `git apply`. Rebase it on the new tag, or
+A patch that no longer applies fails the build at `git apply` (in the Nix build at `patch --fuzz=0`, so an offset cannot
+drop it unnoticed). `pkgs/kyber/patches` holds identical copies; the flake check `kyber-patches`
+compares them. Rebase it on the new tag, or
 drop it once upstream has the same.

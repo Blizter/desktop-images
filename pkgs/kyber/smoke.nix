@@ -45,6 +45,12 @@ runCommand "kyber-smoke-${kyber.version}"
     done
     echo "programs start: ok"
 
+    # the patched txproto source (work/patches/txproto-lost-wakeup.patch) is what kymedia compiled
+    grep -q '^txproto-lost-wakeup.patch applied; txproto src/utils.c sha256 [0-9a-f]\{64\}$' \
+      ${kymedia}/share/kymedia/patches-applied \
+      || { echo "FAIL: kymedia does not record the txproto patch"; exit 1; }
+    echo "txproto patch recorded: ok"
+
     # the encoders the session uses are in FFmpeg
     strings ${kymedia}/lib/libavcodec.so > avcodec.strings
     for enc in libx264 libopus; do

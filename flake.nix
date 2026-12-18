@@ -138,6 +138,16 @@
         in
         {
           eval = pkgs.writeText "windbreak-w0-eval.json" evalReport;
+          # Kyber's patches: the Dockerfile's (work/patches) and the Nix build's are one set
+          kyber-patches = pkgs.runCommand "windbreak-kyber-patches" { } ''
+            for f in ${./work/patches}/*.patch; do
+              cmp "$f" ${./pkgs/kyber/patches}/"$(basename "$f")"
+            done
+            for f in ${./pkgs/kyber/patches}/*.patch; do
+              test -e ${./work/patches}/"$(basename "$f")"
+            done
+            touch $out
+          '';
           seed-parser = pkgs.runCommand "windbreak-seed-tests" {
             nativeBuildInputs = [ (seedPython pkgs) ];
           } ''
