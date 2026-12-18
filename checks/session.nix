@@ -332,23 +332,23 @@ let
       # The stand-in realm's token for the allowed subject opens a session (the probe below signs in with
       # it); no token, a made-up
       # token, basic credentials and the JWT backend (a published development key) do not.
-      def login(args, scheme="oidc"):
+      def ask(args, scheme="oidc"):
           answer = streaming.succeed(f"fetch -X POST {args} https://127.0.0.1:8443/session/login?auth={scheme}").split("\n")
           return answer[0].strip(), " ".join(answer[1:]).strip()
 
       codes = {
-          "no token": login(""),
-          "made-up token": login(f"-H 'Authorization: Bearer {token[:-4]}AAAA'"),
-          "token of another subject": login(f"-H 'Authorization: Bearer {open('${idp}/token-other-subject').read().strip()}'"),
-          "token of another audience": login(f"-H 'Authorization: Bearer {open('${idp}/token-other-audience').read().strip()}'"),
-          "expired token": login(f"-H 'Authorization: Bearer {open('${idp}/token-expired').read().strip()}'"),
-          "text that is not a token": login("-H 'Authorization: Bearer e30.e30.e30'"),
-          "token of another issuer": login(f"-H 'Authorization: Bearer {open('${idp}/token-wrong-issuer').read().strip()}'"),
-          "token with alg none": login(f"-H 'Authorization: Bearer {open('${idp}/token-alg-none').read().strip()}'"),
-          "token HS256 keyed with the public key": login(f"-H 'Authorization: Bearer {open('${idp}/token-hs256').read().strip()}'"),
-          "token signed by a foreign key with the right kid": login(f"-H 'Authorization: Bearer {open('${idp}/token-foreign-key').read().strip()}'"),
-          "basic login": login("-u nobody:wrong", "basic"),
-          "jwt backend": login(f"-H 'Authorization: Bearer {token}'", "jwt"),
+          "no token": ask(""),
+          "made-up token": ask(f"-H 'Authorization: Bearer {token[:-4]}AAAA'"),
+          "token of another subject": ask(f"-H 'Authorization: Bearer {open('${idp}/token-other-subject').read().strip()}'"),
+          "token of another audience": ask(f"-H 'Authorization: Bearer {open('${idp}/token-other-audience').read().strip()}'"),
+          "expired token": ask(f"-H 'Authorization: Bearer {open('${idp}/token-expired').read().strip()}'"),
+          "text that is not a token": ask("-H 'Authorization: Bearer e30.e30.e30'"),
+          "token of another issuer": ask(f"-H 'Authorization: Bearer {open('${idp}/token-wrong-issuer').read().strip()}'"),
+          "token with alg none": ask(f"-H 'Authorization: Bearer {open('${idp}/token-alg-none').read().strip()}'"),
+          "token HS256 keyed with the public key": ask(f"-H 'Authorization: Bearer {open('${idp}/token-hs256').read().strip()}'"),
+          "token signed by a foreign key with the right kid": ask(f"-H 'Authorization: Bearer {open('${idp}/token-foreign-key').read().strip()}'"),
+          "basic login": ask("-H 'Authorization: Basic bm9ib2R5Ondyb25n'", "basic"),
+          "jwt backend": ask(f"-H 'Authorization: Bearer {token}'", "jwt"),
       }
       for label, answer in codes.items():
           print(f"AUTH {label}: {answer}")
