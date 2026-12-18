@@ -105,6 +105,7 @@
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
       packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.halt-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).halt-stress;
       packages.x86_64-linux.idp-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).idp-stress;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
       packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
@@ -159,7 +160,7 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
-        // lib.optionalAttrs (system == "x86_64-linux") (removeAttrs (import ./checks/edges.nix { inherit self pkgs; }) [ "idp-stress" ])
+        // lib.optionalAttrs (system == "x86_64-linux") (removeAttrs (import ./checks/edges.nix { inherit self pkgs; }) [ "idp-stress" "halt-stress" ])
       );
     };
 }
