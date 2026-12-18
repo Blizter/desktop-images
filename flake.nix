@@ -13,6 +13,7 @@
         "aarch64-darwin"
       ];
       spike = self.nixosConfigurations.spike;
+      hang = import ./checks/hang.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
       stall = import ./checks/stall.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; };
       kyberParts =
         (import nixpkgs {
@@ -105,6 +106,8 @@
       # Tests that are not gates (they are not stable, or they investigate): built on request.
       packages.x86_64-linux.browser-office-probe = (import ./checks/browser.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).browser-office;
       packages.x86_64-linux.stall-a = stall.stall-a;
+      packages.x86_64-linux.kyber-hang-probe = hang.kyber-hang-probe;
+      packages.x86_64-linux.kyber-hang-probe-gdb = hang.kyber-hang-probe-gdb;
       packages.x86_64-linux.idp-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).idp-stress;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
       packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
