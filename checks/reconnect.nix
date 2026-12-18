@@ -53,7 +53,9 @@ let
       desktop.wait_until_succeeds("test -s /run/windbreak-desktop/session.env", timeout=timedelta(seconds=120))
       desktop.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=180))
       desktop.wait_until_succeeds("fetch https://127.0.0.1:8443/webclient/ | grep -qx 200", timeout=timedelta(seconds=120))
-      desktop.wait_until_succeeds("as-desktop wmctrl -l | grep -q Nextcloud", timeout=timedelta(seconds=120))
+      # A window to drag, so the encoder has work (started here: Nextcloud's autostart can take minutes on a busy host).
+      desktop.execute("as-desktop-unit sh -c 'mousepad >/dev/null 2>&1 &'")
+      desktop.wait_until_succeeds("as-desktop wmctrl -l | grep -q Mousepad", timeout=timedelta(seconds=300))
       client.wait_for_unit("multi-user.target")
       net = desktop.succeed(f"ip -o route get {client_address} | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p'").strip()
 
@@ -128,7 +130,7 @@ let
           for _ in range(seconds):
               end = time.monotonic() + 1
               while time.monotonic() < end:
-                  desktop.execute(f"as-desktop wmctrl -r Nextcloud -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},728,450")
+                  desktop.execute(f"as-desktop wmctrl -r Mousepad -e 0,{100 + 40 * (step % 12)},{100 + 25 * (step % 12)},728,450")
                   step += 1
                   time.sleep(0.15)
               tx1 = tx_bytes()
