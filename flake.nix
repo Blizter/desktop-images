@@ -108,6 +108,7 @@
       packages.x86_64-linux.stall-a = stall.stall-a;
       packages.x86_64-linux.kyber-hang-probe = hang.kyber-hang-probe;
       packages.x86_64-linux.kyber-hang-probe-gdb = hang.kyber-hang-probe-gdb;
+      packages.x86_64-linux.halt-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).halt-stress;
       packages.x86_64-linux.idp-stress = (import ./checks/edges.nix { inherit self; pkgs = nixpkgs.legacyPackages.x86_64-linux; }).idp-stress;
       packages.x86_64-linux.stall-a-ws = stall.stall-a-ws;
       packages.x86_64-linux.stall-a-ws-sample = stall.stall-a-ws-sample;
@@ -172,7 +173,7 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/desktop.nix { inherit self pkgs; })
         // lib.optionalAttrs (system == "x86_64-linux") (import ./checks/session.nix { inherit self pkgs; })
-        // lib.optionalAttrs (system == "x86_64-linux") (removeAttrs (import ./checks/edges.nix { inherit self pkgs; }) [ "idp-stress" ])
+        // lib.optionalAttrs (system == "x86_64-linux") (removeAttrs (import ./checks/edges.nix { inherit self pkgs; }) [ "idp-stress" "halt-stress" ])
       );
     };
 }

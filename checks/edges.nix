@@ -246,8 +246,43 @@ let
       assert not failed, failed
     '';
   };
+  # Investigation: `xfce4-session-logout --halt --fast` did not return in 900 s once in three runs of
+  # desktop-office. Eight nodes, one call each, with a timeout and what the session says if it hangs.
+  haltStress = pkgs.testers.nixosTest {
+    name = "windbreak-halt-stress";
+    nodes = pkgs.lib.genAttrs (map (n: "n${toString n}") (pkgs.lib.range 1 8)) (_: mkNodeWith {
+      persistentHome = false;
+      memory = 2560;
+      cores = 1;
+      seedDisc = seedFor "halt-seed" "" true;
+    });
+    testScript = ''
+      import time
+      from datetime import timedelta
+      start_all()
+      for machine in machines:
+          machine.wait_for_unit("windbreak-desktop.service")
+          machine.wait_until_succeeds("as-desktop xdotool search --class xfce4-panel", timeout=timedelta(seconds=240))
+          machine.wait_until_succeeds("as-desktop wmctrl -m | grep -q Xfwm4", timeout=timedelta(seconds=120))
+      hung = []
+      for machine in machines:
+          t = time.monotonic()
+          machine.execute("(as-desktop timeout 40 xfce4-session-logout --halt --fast; echo exit=$? >/tmp/halt.exit) >/tmp/halt.out 2>&1 &")
+      for machine in machines:
+          try:
+              machine.wait_for_shutdown(timeout=timedelta(seconds=120))
+              print(f"HALT {machine.name}: powered off", flush=True)
+          except Exception as error:
+              print(f"HALT {machine.name}: still up after 120 s ({type(error).__name__})", flush=True)
+              hung.append(machine.name)
+              print(machine.execute("cat /tmp/halt.exit /tmp/halt.out; systemctl is-active windbreak-desktop.service; journalctl -u windbreak-desktop.service --no-pager -o cat | tail -25; ps -eo pid,etimes,stat,wchan:20,args | grep -E 'xfce4-session|logout|xfwm|dbus' | head -20")[1])
+      print(f"HALT done: {len(machines) - len(hung)} of {len(machines)} powered off; hung: {hung}")
+      assert not hung, hung
+    '';
+  };
 in
 {
+  halt-stress = haltStress;
   idp-stress = idpStress;
   session-xcu = xcu;
   session-failclosed = failclosed;

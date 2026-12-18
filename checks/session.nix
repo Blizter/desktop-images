@@ -45,7 +45,8 @@ let
 
 
       def screenshot(machine, name):
-          machine.succeed(f"as-desktop xwd -root -silent -out /run/windbreak-desktop/{name}.xwd")
+          # xwd fails (BadDrawable) when a window is destroyed while it reads the root: try again.
+          machine.wait_until_succeeds(f"as-desktop xwd -root -silent -out /run/windbreak-desktop/{name}.xwd", timeout=timedelta(seconds=30))
           machine.copy_from_machine(f"/run/windbreak-desktop/{name}.xwd", "")
           subprocess.run(["${pkgs.imagemagick}/bin/magick", f"{out}/{name}.xwd", f"{out}/{name}.png"], check=True)
           os.remove(f"{out}/{name}.xwd")
