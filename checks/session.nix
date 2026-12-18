@@ -286,7 +286,10 @@ let
       check("UDP 8443 is open once a client signs in (Kyber's QUIC data plane)", "kycontroller" in udp, udp)
       streaming.wait_until_succeeds("test -s /tmp/mux.json", timeout=timedelta(seconds=30))
       print("MUX result:", streaming.succeed("cat /tmp/mux.json").strip())
-      streaming.wait_until_fails("ss -Hlun | grep -q ':8443 '", timeout=timedelta(seconds=30))  # the session ended, the seat is free
+      # The session ended, the seat is free. The listener stays (kyctl-port-release.patch): stopping it
+      # left the socket bound while the old connection's handles lived, and the next stream's bind failed.
+      check("the QUIC-only session logs out", json.loads(streaming.succeed("tail -n 1 /tmp/mux.json"))["logout"] == 200)
+      check("UDP 8443 stays bound by kycontroller after the session ends", "kycontroller" in streaming.succeed("ss -Hlunp | grep ':8443 ' || true"))
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
       streaming.wait_until_succeeds("grep -q start_session /tmp/probe.err", timeout=timedelta(seconds=30))
       streaming.wait_until_succeeds("ss -Hltn | grep -q ':8444 '")
@@ -297,7 +300,7 @@ let
           for fields in (line.split() for line in during.splitlines())
           if not re.match(r"(127\.|\[::1\]|\[fe80)", fields[4]) and not fields[4].startswith("*%lo")
       })
-      check("while a client streams, still only 8443 and 8444 TCP listen outside the loopback", set(during_outside) <= {"tcp:8443", "tcp:8444"}, str(during_outside))
+      check("while a client streams, still only 8443 and 8444 listen outside the loopback (UDP 8443 from the QUIC session before)", set(during_outside) <= {"tcp:8443", "tcp:8444", "udp:8443"}, str(during_outside))
       # The window is dragged over the screen while the client streams (the encoder has something to
       # do). The probe's session is short, so the CPU of the encoder is measured in browser.nix.
       for step in range(24):
