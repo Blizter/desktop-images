@@ -10,6 +10,7 @@
   pnpmConfigHook,
   pnpm_10,
   nodejs,
+  nodejs-slim_latest,
   src,
   webSrc,
   sources,
@@ -61,12 +62,21 @@ stdenv.mkDerivation (finalAttrs: {
     ${keycodeFix}
     patch -p1 < ${patches.webPortalLogin}
     patch -p1 < ${patches.webAudioBuffer}
+    patch -p1 < ${patches.webSoftKeyboard}
     # the kysdk submodule is the tree already pinned for the native build
     rm -rf kysdk
     cp -r --no-preserve=mode ${src} kysdk
   '';
 
-  doCheck = false;
+  # package.json's test script (node --test, offline): the portal handoff parser and the soft
+  # keyboard's map and diff (kyber-web-soft-keyboard.patch). The newest Node: upstream's handoff
+  # tests use Uint8Array.toBase64 (Node 25 and later); the build itself keeps nodejs.
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    ${nodejs-slim_latest}/bin/node --test "test/**/*.test.js"
+    runHook postCheck
+  '';
 
   buildPhase = ''
     runHook preBuild

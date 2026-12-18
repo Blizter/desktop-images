@@ -1,4 +1,4 @@
-# The work desktop, streamed by Kyber 0.29.0 with five patches (work/patches) (AGPL-3.0, built from its public source).
+# The work desktop, streamed by Kyber 0.29.0 with six patches (work/patches) (AGPL-3.0, built from its public source).
 #
 # Built from Kyber's own instructions: kyber-desktop's README ("Build", Linux) for the server and
 # kyber-web's README for the web client. Nothing in Kyber's trees is edited: kymedia is
@@ -178,9 +178,9 @@ RUN --mount=type=cache,id=ccache-kynput,target=/ccache \
 FROM sources AS web
 WORKDIR /src/kyber-web
 # Our changes to the web client (patches/README.md): without a handoff, back to the portal; 200 ms
-# of audio buffered. Before the build: it bundles ui.js and script.js.
-COPY work/patches/kyber-web-portal-login.patch work/patches/kyber-web-audio-buffer.patch /tmp/
-RUN git apply /tmp/kyber-web-portal-login.patch /tmp/kyber-web-audio-buffer.patch
+# of audio buffered; a soft keyboard on touch devices. Before the build: it bundles ui.js and script.js.
+COPY work/patches/kyber-web-portal-login.patch work/patches/kyber-web-audio-buffer.patch work/patches/kyber-web-soft-keyboard.patch /tmp/
+RUN git apply /tmp/kyber-web-portal-login.patch /tmp/kyber-web-audio-buffer.patch /tmp/kyber-web-soft-keyboard.patch
 RUN --mount=type=cache,id=cargo-registry-web,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-web,target=/opt/cargo/git \
     --mount=type=cache,id=target-web,target=/src/kyber-web/target,sharing=locked \
@@ -244,7 +244,7 @@ RUN --mount=type=cache,id=apt-desktop,target=/var/cache/apt,sharing=locked \
         dbus dbus-x11 \
         plasma-desktop plasma-workspace kwin-x11 kglobalacceld plasma-pa breeze breeze-icon-theme libgl1-mesa-dri \
         dolphin konsole kwrite kwalletmanager \
-        adwaita-icon-theme fonts-dejavu \
+        adwaita-icon-theme fonts-dejavu fonts-noto-color-emoji \
         firefox-esr libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 vlc \
         nextcloud-desktop dolphin-nextcloud element-desktop \
         pulseaudio pulseaudio-utils libcanberra-pulse libnss-extrausers \

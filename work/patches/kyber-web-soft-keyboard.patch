@@ -1,0 +1,1131 @@
+diff --git a/html/index.html b/html/index.html
+index e24a246..748e4ac 100644
+--- a/html/index.html
++++ b/html/index.html
+@@ -1,6 +1,8 @@
+ <!DOCTYPE HTML>
+ <html>
+     <head>
++        <!-- The soft keyboard shrinks only the visual viewport: the canvas and the desktop keep their size. -->
++        <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
+         <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+         <script type="module" src="./bundle.js"></script>
+         <link rel="stylesheet" href="./ui.css">
+diff --git a/html/script.js b/html/script.js
+index 72b2af6..3704222 100644
+--- a/html/script.js
++++ b/html/script.js
+@@ -20,6 +20,7 @@
+ 
+ import init, { AudioResumeState, AuthCredentials, Client, GamepadBlocklistEntry, StreamingConfig, StreamingConfigBuilder, supportedVideoCodecs } from './kyclient_wasm.js';
+ import { metricsManager } from './live_graph.js';
++import { attachSoftKeyboard, detachSoftKeyboard } from './softkbd.js';
+ 
+ export { AudioResumeState };
+ 
+@@ -119,6 +120,7 @@ function createCanvas() {
+ }
+ 
+ function deleteCanvas() {
++    detachSoftKeyboard();
+     let canvas = document.getElementById("canvas");
+     if (canvas === null)
+         return;
+@@ -135,6 +137,7 @@ async function defaultClientListener(name, event) {
+             console.log("Connected to streamer. Start streaming session");
+             try {
+                 await client.start_streaming("canvas", streamingConfig.clone());
++                attachSoftKeyboard(() => client);
+             } catch (err) {
+                 alert(err);
+ 
+@@ -159,6 +162,7 @@ async function defaultClientListener(name, event) {
+                 // Restart streaming manually with the new canvas
+                 try {
+                     await client.start_streaming("canvas", streamingConfig.clone());
++                    attachSoftKeyboard(() => client);
+                 } catch (err) {
+                     console.error("Failed to restart streaming after reconnection:", err);
+                 }
+@@ -188,6 +192,7 @@ async function defaultClientListener(name, event) {
+             createCanvas();
+ 
+             await client.start_streaming("canvas", streamingConfig.clone());
++            attachSoftKeyboard(() => client);
+             break;
+         case "stopped":
+             const reason = event.reason();
+diff --git a/html/softkbd.js b/html/softkbd.js
+new file mode 100644
+index 0000000..7290852
+--- /dev/null
++++ b/html/softkbd.js
+@@ -0,0 +1,364 @@
++// softkbd.js: a soft keyboard for touch devices (Android's Gboard first).
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//
++// A floating button focuses a hidden textarea, which opens the device's
++// keyboard; what the keyboard does to the textarea is turned into key presses
++// (softkbd_core.js). A key bar above the keyboard has the keys a phone keyboard
++// lacks (Esc, Tab, arrows, ...) and one-shot sticky Ctrl, Alt, Super and Shift.
++//
++// Shown on touch devices (pointer: coarse); the URL parameter touch_keyboard=on
++// or off overrides that. Never logs typed text, only counts.
++//
++// The page uses interactive-widget=resizes-visual: the keyboard shrinks only
++// the visual viewport, so neither the canvas nor the desktop is resized. The
++// canvas is panned up (CSS translate) so the last tap stays above the keyboard.
++
++import { EMPTY, HEAD, Modifiers, TAIL, TextTracker, caretMove, isBlockedInputType, modifierCodes, needsReset, press } from "./softkbd_core.js";
++
++const IDLE_RESET_MS = 1000;
++const KEYBOARD_MIN_HEIGHT = 100;
++const PAN_MARGIN = 24;
++
++const BAR_ROW = [
++    ["Esc", "Escape"], ["Tab", "Tab"], ["Ctrl", "mod:Control"], ["Alt", "mod:Alt"],
++    ["Super", "mod:Meta"], ["Shift", "mod:Shift"], ["←", "ArrowLeft"], ["↑", "ArrowUp"],
++    ["↓", "ArrowDown"], ["→", "ArrowRight"], ["Home", "Home"], ["End", "End"],
++    ["PgUp", "PageUp"], ["PgDn", "PageDown"], ["Del", "Delete"], ["Fn", "fn"],
++];
++const FN_ROW = [
++    ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`]),
++    ["Ctrl+Alt+Del", "ctrlaltdel"],
++];
++
++let kb = null;
++
++export function softKeyboardWanted() {
++    const param = new URLSearchParams(window.location.search).get("touch_keyboard");
++    if (param === "on") return true;
++    if (param === "off") return false;
++    return window.matchMedia("(pointer: coarse)").matches;
++}
++
++// Called once streaming has started; getClient returns the wasm Client (or null).
++export function attachSoftKeyboard(getClient) {
++    if (kb) {
++        kb.getClient = getClient;
++        return;
++    }
++    if (!softKeyboardWanted()) return;
++    kb = createKeyboard(getClient);
++}
++
++// Called when the canvas goes (streaming stopped, client stopped).
++export function detachSoftKeyboard() {
++    if (!kb) return;
++    const old = kb;
++    kb = null;
++    old.destroy();
++}
++
++function element(tag, props = {}) {
++    const node = document.createElement(tag);
++    Object.assign(node, props);
++    return node;
++}
++
++// The bar and the button never take focus: the textarea keeps it and the
++// keyboard stays open (the mousedown a tap ends with is what moves focus).
++// Nor do their mouse events reach Kyber's listeners on window, which would
++// send them to the desktop as clicks under the bar (as ui.js does for its sidebar).
++function keepFocus(node) {
++    node.addEventListener("mousedown", e => e.preventDefault());
++    for (const type of ["mousedown", "mouseup", "mousemove", "wheel", "contextmenu"]) {
++        node.addEventListener(type, e => e.stopPropagation());
++    }
++}
++
++function createKeyboard(getClient) {
++    const state = {
++        getClient,
++        tracker: new TextTracker(),
++        modifiers: new Modifiers(),
++        composing: false,
++        held: new Map(), // pointerId -> {code, modifiers}
++        tapY: null,
++        idleTimer: null,
++        dropped: 0,
++        failed: 0,
++        refused: 0,
++        listeners: [],
++    };
++
++    const input = element("textarea", { id: "kb-input", rows: 1, autocomplete: "off", spellcheck: false });
++    for (const [name, value] of [["autocorrect", "off"], ["autocapitalize", "off"], ["inputmode", "text"],
++        ["enterkeyhint", "enter"], ["aria-label", "Keyboard input"]]) {
++        input.setAttribute(name, value);
++    }
++    const button = element("button", { id: "kb-button", type: "button", tabIndex: -1, textContent: "⌨", title: "Keyboard" });
++    button.setAttribute("aria-label", "Keyboard");
++    const bar = element("div", { id: "kb-bar" });
++    const toast = element("div", { id: "kb-toast" });
++    keepFocus(button);
++    keepFocus(bar);
++
++    const rows = [BAR_ROW, FN_ROW].map((keys, index) => {
++        const row = element("div", { className: index === 0 ? "kb-row" : "kb-row kb-fn" });
++        for (const [label, action] of keys) {
++            const key = element("button", { type: "button", tabIndex: -1, textContent: label });
++            key.dataset.action = action;
++            row.appendChild(key);
++        }
++        bar.appendChild(row);
++        return row;
++    });
++    document.body.append(input, bar, button, toast);
++
++    function on(target, type, handler, options) {
++        target.addEventListener(type, handler, options);
++        state.listeners.push([target, type, handler, options]);
++    }
++
++    function showToast(text) {
++        toast.textContent = text;
++        toast.classList.add("show");
++        clearTimeout(state.toastTimer);
++        state.toastTimer = setTimeout(() => toast.classList.remove("show"), 2000);
++    }
++
++    function send(ops) {
++        const client = state.getClient();
++        let failed = 0;
++        for (const op of ops) {
++            try {
++                if (!client) throw new Error("no client");
++                if ("unicode" in op) client.send_unicode(op.unicode);
++                else client.send_key(op.key, op.down);
++            } catch {
++                failed++;
++            }
++        }
++        if (failed) {
++            state.failed += failed;
++            console.info(`softkbd: ${state.failed} key events failed to send`);
++        }
++    }
++
++    function resetField() {
++        input.value = EMPTY;
++        input.setSelectionRange(HEAD.length, HEAD.length);
++        state.tracker.reset();
++    }
++
++    function maybeReset() {
++        if (needsReset(input.value, state.composing)) resetField();
++    }
++
++    function focused() {
++        return document.activeElement === input;
++    }
++
++    function keyboardVisible() {
++        const vv = window.visualViewport;
++        return !!vv && vv.height < window.innerHeight - KEYBOARD_MIN_HEIGHT;
++    }
++
++    // Open: a focused field on a desktop browser (no on-screen keyboard to see),
++    // the keyboard seen on a touch device (Android's back hides it, focus stays).
++    function isOpen() {
++        return focused() && (keyboardVisible() || !window.matchMedia("(pointer: coarse)").matches);
++    }
++
++    function open() {
++        // Focusing a focused field does not bring back a keyboard Android's back hid.
++        input.blur();
++        resetField();
++        input.focus({ preventScroll: true });
++        navigator.virtualKeyboard?.show?.();
++        layout();
++    }
++
++    function refreshModifiers() {
++        for (const key of bar.querySelectorAll("button[data-action^='mod:']")) {
++            const mode = state.modifiers.state[key.dataset.action.slice(4)];
++            key.classList.toggle("latched", mode === "latched");
++            key.classList.toggle("locked", mode === "locked");
++        }
++    }
++
++    function releaseHeld() {
++        for (const { code, modifiers } of state.held.values()) {
++            send([{ key: code, down: false }, ...modifiers.reverse().map(c => ({ key: c, down: false }))]);
++        }
++        state.held.clear();
++    }
++
++    function layout() {
++        const vv = window.visualViewport;
++        const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
++        const show = focused();
++        bar.classList.toggle("open", show);
++        const barHeight = show ? bar.offsetHeight : 0;
++        if (vv) {
++            bar.style.left = `${vv.offsetLeft}px`;
++            bar.style.width = `${vv.width}px`;
++        }
++        bar.style.top = `${bottom - barHeight}px`;
++        button.style.top = `${bottom - barHeight - 60}px`;
++        input.style.top = `${bottom - barHeight - 2}px`;
++
++        // Pan, never resize: move the canvas up so the last tap is above the keyboard.
++        const canvas = document.getElementById("canvas");
++        if (!canvas) return;
++        const limit = (vv ? vv.height : window.innerHeight) - barHeight - PAN_MARGIN;
++        const shift = show && keyboardVisible() && state.tapY !== null && state.tapY > limit ? state.tapY - limit : 0;
++        canvas.style.translate = shift ? `0 ${-shift}px` : "";
++    }
++
++    // The soft keyboard's text.
++    on(input, "beforeinput", event => {
++        if (isBlockedInputType(event.inputType)) {
++            event.preventDefault();
++            showToast("Paste is off");
++        }
++    });
++    on(input, "input", () => {
++        const result = state.tracker.update(input.value, state.modifiers);
++        if (result.refused) {
++            state.refused++;
++            console.info(`softkbd: refused ${state.refused} inserts over the cap`);
++            showToast("Too much text at once");
++            resetField();
++            return;
++        }
++        send(result.ops);
++        refreshModifiers();
++        if (result.dropped) {
++            state.dropped += result.dropped;
++            console.info(`softkbd: dropped ${state.dropped} characters that cannot be typed`);
++            showToast("Some characters cannot be typed");
++        }
++        maybeReset();
++        clearTimeout(state.idleTimer);
++        state.idleTimer = setTimeout(() => {
++            if (!state.composing && input.value !== EMPTY) resetField();
++        }, IDLE_RESET_MS);
++    });
++    on(input, "compositionstart", () => { state.composing = true; });
++    on(input, "compositionend", () => {
++        state.composing = false;
++        setTimeout(maybeReset, 0);
++    });
++    // Composition keys (keyCode 229, "Unidentified") never reach Kyber's own key
++    // listener. Real keys (a hardware keyboard, or the IME's Enter with a code)
++    // go on to it: it sends them and cancels them, so the field does not change.
++    for (const type of ["keydown", "keyup"]) {
++        on(input, type, event => {
++            if (event.isComposing || event.keyCode === 229 || event.key === "Unidentified") event.stopPropagation();
++        }, true);
++    }
++    on(input, "focus", () => {
++        if (input.value !== EMPTY) resetField();
++        layout();
++    });
++    on(input, "blur", () => {
++        releaseHeld();
++        state.modifiers.clear();
++        refreshModifiers();
++        layout();
++    });
++    // Gboard's space-bar swipe moves the caret: move the desktop's.
++    on(document, "selectionchange", () => {
++        if (!focused() || state.composing) return;
++        const move = caretMove(input.value, input.selectionStart, input.selectionEnd);
++        if (!move) return;
++        const code = move.arrows < 0 ? "ArrowLeft" : "ArrowRight";
++        for (let i = 0; i < Math.abs(move.arrows); i++) send(press(code));
++        const home = input.value.length - TAIL.length;
++        input.setSelectionRange(home, home);
++    });
++
++    // A hardware key has real modifiers: the latches go.
++    on(document, "keydown", event => {
++        if (event.isComposing || event.keyCode === 229 || event.key === "Unidentified") return;
++        if (state.modifiers.active().length) {
++            state.modifiers.clear();
++            refreshModifiers();
++        }
++    }, true);
++
++    // A tap on the desktop closes the keyboard (the tap still goes to the desktop),
++    // and is where the canvas pans to when the keyboard opens again.
++    on(document, "pointerdown", event => {
++        if (event.target?.id !== "canvas") return;
++        state.tapY = event.clientY;
++        if (focused()) input.blur();
++    }, true);
++
++    on(button, "click", () => {
++        if (isOpen()) input.blur();
++        else open();
++    });
++
++    // The bar: modifiers latch on release; other keys go down on press and up on
++    // release, so a held arrow repeats (the X server's autorepeat) and always stops.
++    on(bar, "pointerdown", event => {
++        const key = event.target.closest("button");
++        if (!key) return;
++        const action = key.dataset.action;
++        if (action.startsWith("mod:") || action === "fn" || action === "ctrlaltdel") return;
++        key.setPointerCapture?.(event.pointerId);
++        const active = state.modifiers.active();
++        const modifiers = modifierCodes(active);
++        send([...modifiers.map(c => ({ key: c, down: true })), { key: action, down: true }]);
++        state.held.set(event.pointerId, { code: action, modifiers });
++        if (active.length) {
++            state.modifiers.consume();
++            refreshModifiers();
++        }
++    });
++    const release = event => {
++        const held = state.held.get(event.pointerId);
++        if (!held) return;
++        state.held.delete(event.pointerId);
++        send([{ key: held.code, down: false }, ...held.modifiers.reverse().map(c => ({ key: c, down: false }))]);
++    };
++    on(bar, "pointerup", event => {
++        release(event);
++        const key = event.target.closest("button");
++        if (!key) return;
++        const action = key.dataset.action;
++        if (action.startsWith("mod:")) {
++            state.modifiers.tap(action.slice(4));
++            refreshModifiers();
++        } else if (action === "fn") {
++            bar.classList.toggle("fn");
++            layout();
++        } else if (action === "ctrlaltdel") {
++            try { state.getClient()?.send_ctrl_alt_del(); } catch { state.failed++; }
++        }
++    });
++    on(bar, "pointercancel", release);
++    on(bar, "lostpointercapture", release);
++    on(document, "visibilitychange", () => {
++        if (document.visibilityState === "hidden") releaseHeld();
++    });
++
++    if (window.visualViewport) {
++        on(window.visualViewport, "resize", layout);
++        on(window.visualViewport, "scroll", layout);
++    }
++    on(window, "resize", layout);
++    resetField();
++    layout();
++
++    state.destroy = () => {
++        releaseHeld();
++        clearTimeout(state.idleTimer);
++        clearTimeout(state.toastTimer);
++        for (const [target, type, handler, options] of state.listeners) target.removeEventListener(type, handler, options);
++        const canvas = document.getElementById("canvas");
++        if (canvas) canvas.style.translate = "";
++        for (const node of [input, bar, button, toast, ...rows]) node.remove();
++    };
++    return state;
++}
+diff --git a/html/softkbd_core.js b/html/softkbd_core.js
+new file mode 100644
+index 0000000..b288cb2
+--- /dev/null
++++ b/html/softkbd_core.js
+@@ -0,0 +1,196 @@
++// softkbd_core.js: what the soft keyboard sends, from what the text field holds.
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//
++// Pure (no DOM), so test/softkbd.test.js can load it. softkbd.js feeds it the
++// hidden textarea's value on every input event and sends the operations back:
++//   {key: "KeyA", down: true}  a key press or release (wasm send_key)
++//   {unicode: 0xE9}            a character no US key makes (wasm send_unicode)
++//
++// The textarea is read by diffing its value against a shadow of what was sent,
++// so Gboard's composition, autocorrect and swipe become the right Backspaces
++// plus characters, whatever its events said.
++
++import { fold, keyFor } from "./softkbd_map.js";
++
++const ZWSP = "​";
++// Before the user's text: a Backspace in an "empty" field still deletes
++// something, and that becomes one desktop Backspace.
++export const HEAD = ZWSP + ZWSP;
++// After it: the caret has room to move right, so the space-bar swipe can send
++// Right arrows as well as Left ones.
++export const TAIL = ZWSP + ZWSP;
++export const EMPTY = HEAD + TAIL;
++// One input event adding more code points than this is refused whole.
++export const INSERT_CAP = 128;
++// The field is emptied once it holds more than this (and when not composing).
++export const RESET_LENGTH = 32;
++
++const MODIFIER_CODES = { Control: "ControlLeft", Alt: "AltLeft", Meta: "MetaLeft", Shift: "ShiftLeft" };
++const MODIFIER_ORDER = ["Control", "Alt", "Meta", "Shift"];
++const DOUBLE_TAP_MS = 400;
++
++// The browser's own paste and drop are cancelled: the clipboard is off.
++export function isBlockedInputType(inputType) {
++    return inputType === "insertFromPaste" || inputType === "insertFromPasteAsQuotation"
++        || inputType === "insertFromDrop" || inputType === "insertFromYank";
++}
++
++export function press(code) {
++    return [{ key: code, down: true }, { key: code, down: false }];
++}
++
++function codePoints(text) {
++    return Array.from(text).length;
++}
++
++// One-shot sticky modifiers: a tap latches one for the next key, a double tap
++// locks it until it is tapped again.
++export class Modifiers {
++    constructor(now = () => Date.now()) {
++        this.now = now;
++        this.state = { Control: "off", Alt: "off", Meta: "off", Shift: "off" };
++        this.tappedAt = {};
++    }
++
++    tap(name) {
++        const at = this.now();
++        const current = this.state[name];
++        if (current === "off") this.state[name] = "latched";
++        else if (current === "latched" && at - (this.tappedAt[name] ?? -Infinity) <= DOUBLE_TAP_MS) this.state[name] = "locked";
++        else this.state[name] = "off";
++        this.tappedAt[name] = at;
++    }
++
++    active() {
++        return MODIFIER_ORDER.filter(name => this.state[name] !== "off");
++    }
++
++    // After a key that used them: latched ones go, locked ones stay.
++    consume() {
++        for (const name of MODIFIER_ORDER) {
++            if (this.state[name] === "latched") this.state[name] = "off";
++        }
++    }
++
++    clear() {
++        for (const name of MODIFIER_ORDER) this.state[name] = "off";
++    }
++}
++
++// The key codes of the active modifiers, Shift last (and added if extraShift).
++export function modifierCodes(active, extraShift = false) {
++    const names = active.filter(name => name !== "Shift");
++    if (extraShift || active.includes("Shift")) names.push("Shift");
++    return names.map(name => MODIFIER_CODES[name]);
++}
++
++// A key with the active modifiers around it.
++export function withModifiers(code, active, extraShift = false) {
++    const codes = modifierCodes(active, extraShift);
++    return [
++        ...codes.map(c => ({ key: c, down: true })),
++        ...press(code),
++        ...codes.slice().reverse().map(c => ({ key: c, down: false })),
++    ];
++}
++
++// How to type one character of the field. n: the desktop characters it leaves
++// (what a later Backspace of it must delete); 0 for a shortcut or a drop.
++export function planChar(ch, active = []) {
++    if (ch === ZWSP) return { ops: [], n: 0, dropped: 0, usedModifiers: false };
++    const shortcut = active.some(name => name !== "Shift");
++    const ops = [];
++    let n = 0;
++    let dropped = 0;
++    let usedModifiers = false;
++    for (const c of fold(ch)) {
++        const key = keyFor(c);
++        if (key) {
++            // Autocapitalisation must not turn Ctrl+C into Ctrl+Shift+C.
++            const isLetter = /^[A-Za-z]$/.test(c);
++            const shift = shortcut && isLetter ? false : key.shift;
++            ops.push(...withModifiers(key.code, active, shift));
++            usedModifiers ||= active.length > 0;
++            n += 1;
++        } else if (isTypeable(c)) {
++            ops.push({ unicode: c.codePointAt(0) });
++            n += 1;
++        } else {
++            dropped += 1;
++        }
++    }
++    return { ops, n: shortcut ? 0 : n, dropped, usedModifiers };
++}
++
++function isTypeable(c) {
++    const cp = c.codePointAt(0);
++    return cp >= 0x20 && !(cp >= 0x7F && cp <= 0x9F) && !(cp >= 0xD800 && cp <= 0xDFFF);
++}
++
++// The field's value with the tail taken out, wherever the caret put it.
++function textOf(value) {
++    if (value.endsWith(TAIL)) return value.slice(0, value.length - TAIL.length);
++    const at = value.lastIndexOf(TAIL);
++    return at >= HEAD.length ? value.slice(0, at) + value.slice(at + TAIL.length) : value;
++}
++
++export class TextTracker {
++    constructor() {
++        this.reset();
++    }
++
++    reset() {
++        this.shadow = Array.from(HEAD, ch => ({ ch, n: 1 }));
++    }
++
++    // The operations for the field's new value. refused: the change added more
++    // than INSERT_CAP code points, nothing is sent and the caller resets the field.
++    update(value, modifiers) {
++        const next = Array.from(textOf(value));
++        const old = this.shadow;
++        let p = 0;
++        while (p < old.length && p < next.length && old[p].ch === next[p]) p++;
++        if (next.length - p > INSERT_CAP) {
++            return { ops: [], dropped: 0, refused: true };
++        }
++
++        const ops = [];
++        for (let i = p; i < old.length; i++) {
++            for (let k = 0; k < old[i].n; k++) ops.push(...press("Backspace"));
++        }
++        const shadow = old.slice(0, p);
++        let dropped = 0;
++        for (let i = p; i < next.length; i++) {
++            const plan = planChar(next[i], modifiers ? modifiers.active() : []);
++            ops.push(...plan.ops);
++            dropped += plan.dropped;
++            if (plan.usedModifiers) modifiers.consume();
++            shadow.push({ ch: next[i], n: plan.n });
++        }
++        this.shadow = shadow;
++        return { ops, dropped, refused: false };
++    }
++}
++
++// Whether the field should be emptied now. Never while composing: changing the
++// value then breaks the IME's state.
++export function needsReset(value, composing) {
++    if (composing) return false;
++    if (value.length < EMPTY.length || !value.startsWith(HEAD) || !value.endsWith(TAIL)) return true;
++    const text = value.slice(HEAD.length, value.length - TAIL.length);
++    return codePoints(text) > RESET_LENGTH || /\s$/.test(text);
++}
++
++// The arrows for a caret the user moved (Gboard's space-bar swipe). The caret's
++// home is just before the tail. null: nothing to do. Otherwise {arrows, snap}:
++// arrows < 0 is Left, > 0 Right; snap: put the caret back home.
++export function caretMove(value, selectionStart, selectionEnd) {
++    if (!value.endsWith(TAIL)) return null;
++    const home = value.length - TAIL.length;
++    if (selectionStart !== selectionEnd) return { arrows: 0, snap: true };
++    if (selectionStart === home) return null;
++    const arrows = selectionStart < home
++        ? -codePoints(value.slice(selectionStart, home))
++        : codePoints(value.slice(home, selectionStart));
++    return { arrows, snap: true };
++}
+diff --git a/html/softkbd_map.js b/html/softkbd_map.js
+new file mode 100644
+index 0000000..db780d2
+--- /dev/null
++++ b/html/softkbd_map.js
+@@ -0,0 +1,39 @@
++// softkbd_map.js: the soft keyboard's characters as key presses on a US layout.
++// SPDX-License-Identifier: AGPL-3.0-or-later
++//
++// Pure (no DOM), so test/softkbd.test.js can load it. A character the map does
++// not have is typed as Unicode instead (softkbd_core.js).
++
++const UNSHIFTED = {
++    "`": "Backquote", "-": "Minus", "=": "Equal", "[": "BracketLeft", "]": "BracketRight",
++    "\\": "Backslash", ";": "Semicolon", "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash",
++    " ": "Space", "\n": "Enter", "\t": "Tab",
++};
++
++const SHIFTED = {
++    "~": "Backquote", "!": "Digit1", "@": "Digit2", "#": "Digit3", "$": "Digit4", "%": "Digit5",
++    "^": "Digit6", "&": "Digit7", "*": "Digit8", "(": "Digit9", ")": "Digit0", "_": "Minus",
++    "+": "Equal", "{": "BracketLeft", "}": "BracketRight", "|": "Backslash", ":": "Semicolon",
++    "\"": "Quote", "<": "Comma", ">": "Period", "?": "Slash",
++};
++
++// Gboard's smart punctuation, folded to the ASCII a US keyboard types.
++export const FOLD = {
++    "‘": "'", "’": "'", "“": "\"", "”": "\"",
++    "–": "-", "—": "-", "…": "...", " ": " ",
++};
++
++// {code, shift} for one character, or null when no US key makes it.
++export function keyFor(ch) {
++    if (ch.length !== 1) return null;
++    if (ch >= "a" && ch <= "z") return { code: `Key${ch.toUpperCase()}`, shift: false };
++    if (ch >= "A" && ch <= "Z") return { code: `Key${ch}`, shift: true };
++    if (ch >= "0" && ch <= "9") return { code: `Digit${ch}`, shift: false };
++    if (ch in UNSHIFTED) return { code: UNSHIFTED[ch], shift: false };
++    if (ch in SHIFTED) return { code: SHIFTED[ch], shift: true };
++    return null;
++}
++
++export function fold(ch) {
++    return FOLD[ch] ?? ch;
++}
+diff --git a/html/ui.css b/html/ui.css
+index dfb3b3a..025e456 100644
+--- a/html/ui.css
++++ b/html/ui.css
+@@ -421,3 +421,108 @@ html, body {
+ #graph-overlay-wrapper.hud-active .stat-item.small {
+   color: #ddd !important;
+ }
++
++/* The soft keyboard (softkbd.js): a floating button, a key bar above the
++   device's keyboard, and the hidden textarea the keyboard types into. */
++#kb-input {
++  position: fixed;
++  left: 0;
++  width: 1px;
++  height: 1px;
++  padding: 0;
++  border: 0;
++  opacity: 0;
++  resize: none;
++  overflow: hidden;
++  font-size: 16px;
++  caret-color: transparent;
++  pointer-events: none;
++}
++
++#kb-button {
++  position: fixed;
++  right: 12px;
++  width: 48px;
++  height: 48px;
++  border-radius: 24px;
++  border: 1px solid rgba(255, 255, 255, 0.35);
++  background: rgba(20, 20, 20, 0.75);
++  color: #fff;
++  font-size: 24px;
++  line-height: 1;
++  z-index: 10000;
++  touch-action: manipulation;
++}
++
++#kb-bar {
++  position: fixed;
++  left: 0;
++  width: 100%;
++  display: none;
++  flex-direction: column;
++  background: rgba(20, 20, 20, 0.92);
++  z-index: 10000;
++  touch-action: manipulation;
++  user-select: none;
++  -webkit-user-select: none;
++}
++
++#kb-bar.open {
++  display: flex;
++}
++
++#kb-bar .kb-row {
++  display: flex;
++  overflow-x: auto;
++  scrollbar-width: none;
++}
++
++#kb-bar .kb-fn {
++  display: none;
++}
++
++#kb-bar.fn .kb-fn {
++  display: flex;
++}
++
++#kb-bar button {
++  flex: 0 0 auto;
++  min-width: 44px;
++  height: 40px;
++  margin: 2px;
++  padding: 0 8px;
++  border: 1px solid #555;
++  border-radius: 6px;
++  background: #333;
++  color: #fff;
++  font: 14px sans-serif;
++  touch-action: manipulation;
++}
++
++#kb-bar button.latched {
++  background: #2a7a4a;
++}
++
++#kb-bar button.locked {
++  background: #a0522d;
++}
++
++#kb-toast {
++  position: fixed;
++  left: 50%;
++  top: 16px;
++  transform: translateX(-50%);
++  padding: 8px 14px;
++  border-radius: 6px;
++  background: rgba(20, 20, 20, 0.9);
++  color: #fff;
++  font: 14px sans-serif;
++  z-index: 10001;
++  opacity: 0;
++  pointer-events: none;
++  transition: opacity 0.2s;
++}
++
++#kb-toast.show {
++  opacity: 1;
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 9d18ff4..dfe5040 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -862,6 +862,54 @@ impl Client {
+         Ok(())
+     }
+ 
++    // One key, by its KeyboardEvent.code ("KeyA", "ShiftLeft", "Enter"), as if a
++    // hardware keyboard pressed or released it: for the soft keyboard, whose
++    // characters come with no usable key events. Errors on an unknown code or
++    // when not streaming.
++    #[wasm_bindgen]
++    pub fn send_key(&self, code: &str, pressed: bool) -> JsResult<()> {
++        use keycode::KeyMap;
++
++        let Some(code) = soft_key_code(code) else {
++            return Err(js_sys::Error::new(&format!("Unknown key code {code}")));
++        };
++
++        self.send_input(kynput::Payload::Keyboard(kynput::KeyboardKey::new(
++            KeyMap::from(code).win,
++            pressed,
++        )))
++    }
++
++    // One character typed as such, whatever the desktop's keymap: for the soft
++    // keyboard's characters that no key of the layout makes (accents, emoji).
++    // Errors on a value that is not a Unicode scalar or when not streaming.
++    #[wasm_bindgen]
++    pub fn send_unicode(&self, code_point: u32) -> JsResult<()> {
++        let Some(character) = char::from_u32(code_point) else {
++            return Err(js_sys::Error::new("Not a Unicode scalar value"));
++        };
++
++        self.send_input(kynput::Payload::Unicode(kynput::UnicodeInput::new(
++            character,
++        )))
++    }
++
++    fn send_input(&self, payload: kynput::Payload) -> JsResult<()> {
++        let input_context = self.input_context.borrow();
++        let Some(input_context) = input_context.as_ref() else {
++            return Err(js_sys::Error::new("Not streaming"));
++        };
++
++        let pkt = kynput::InputPacket::new(kynput::InputTarget::Host, payload);
++        input_context
++            .pipeline
++            .get_input_sink()
++            .consume(pkt)
++            .map_err(Error::from)?;
++
++        Ok(())
++    }
++
+     #[wasm_bindgen]
+     pub async fn flush_logs(&self) -> JsResult<()> {
+         if let Some(flusher) = &self.flusher {
+@@ -872,6 +920,31 @@ impl Client {
+     }
+ }
+ 
++// The KeyboardEvent.code values send_key takes: the keys of a US layout, the
++// modifiers and the soft keyboard's key bar. (This keycode version has no
++// FromStr; the names are checked against its KeyMappingCode at compile time.)
++macro_rules! soft_key_codes {
++    ($($name:ident),* $(,)?) => {
++        fn soft_key_code(code: &str) -> Option<keycode::KeyMappingCode> {
++            match code {
++                $(stringify!($name) => Some(keycode::KeyMappingCode::$name),)*
++                _ => None,
++            }
++        }
++    };
++}
++
++soft_key_codes!(
++    KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM,
++    KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
++    Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
++    Minus, Equal, BracketLeft, BracketRight, Backslash, Semicolon, Quote, Backquote,
++    Comma, Period, Slash, Space, Enter, Tab, Backspace, Escape, Delete, Insert,
++    ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Home, End, PageUp, PageDown,
++    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
++    ControlLeft, ShiftLeft, AltLeft, MetaLeft,
++);
++
+ #[wasm_bindgen(start)]
+ fn main() {
+     console_log::init_with_level(log::Level::Info).unwrap();
+diff --git a/test/softkbd.test.js b/test/softkbd.test.js
+new file mode 100644
+index 0000000..033ba34
+--- /dev/null
++++ b/test/softkbd.test.js
+@@ -0,0 +1,247 @@
++// softkbd.test.js: the soft keyboard's map and diff (html/softkbd_map.js, html/softkbd_core.js).
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++import { test } from "node:test";
++import assert from "node:assert/strict";
++
++import { FOLD, fold, keyFor } from "../html/softkbd_map.js";
++import {
++    EMPTY, HEAD, INSERT_CAP, Modifiers, TAIL, TextTracker, caretMove, isBlockedInputType, needsReset, planChar,
++} from "../html/softkbd_core.js";
++
++// The field's value with the user's text between the sentinels.
++const field = text => HEAD + text + TAIL;
++
++// What the desktop ends up with: keys and Unicode replayed on a text buffer.
++function replay(ops, start = "") {
++    const text = Array.from(start);
++    const down = new Set();
++    for (const op of ops) {
++        if ("unicode" in op) {
++            text.push(String.fromCodePoint(op.unicode));
++            continue;
++        }
++        if (!op.down) {
++            down.delete(op.key);
++            continue;
++        }
++        down.add(op.key);
++        if (op.key === "Backspace") text.pop();
++        else if (!/^(Shift|Control|Alt|Meta)/.test(op.key)) text.push(typed(op.key, down));
++    }
++    return text.join("");
++}
++
++// The inverse of the US map, for replay.
++const US = new Map();
++for (let cp = 0x20; cp <= 0x7e; cp++) {
++    const ch = String.fromCharCode(cp);
++    const key = keyFor(ch);
++    US.set(`${key.code}:${key.shift}`, ch);
++}
++US.set("Enter:false", "\n");
++US.set("Tab:false", "\t");
++function typed(code, down) {
++    if (down.has("ControlLeft") || down.has("AltLeft") || down.has("MetaLeft")) return `<${[...down].join("+")}>`;
++    return US.get(`${code}:${down.has("ShiftLeft")}`);
++}
++
++function keys(ops) {
++    return ops.filter(op => op.down).map(op => op.key);
++}
++
++test("every printable ASCII character has a US key", () => {
++    for (let cp = 0x20; cp <= 0x7e; cp++) {
++        const ch = String.fromCharCode(cp);
++        assert.ok(keyFor(ch), `no key for ${JSON.stringify(ch)}`);
++    }
++    assert.deepEqual(keyFor("a"), { code: "KeyA", shift: false });
++    assert.deepEqual(keyFor("A"), { code: "KeyA", shift: true });
++    assert.deepEqual(keyFor("!"), { code: "Digit1", shift: true });
++    assert.deepEqual(keyFor("\n"), { code: "Enter", shift: false });
++    assert.deepEqual(keyFor("\t"), { code: "Tab", shift: false });
++    assert.equal(keyFor("é"), null);
++});
++
++test("the US map round-trips through replay", () => {
++    let all = "";
++    for (let cp = 0x20; cp <= 0x7e; cp++) all += String.fromCharCode(cp);
++    const tracker = new TextTracker();
++    const { ops } = tracker.update(HEAD + all.slice(0, 100) + TAIL);
++    assert.equal(replay(ops), all.slice(0, 100));
++});
++
++test("smart punctuation folds to ASCII", () => {
++    assert.equal(fold("’"), "'");
++    assert.equal(fold("“"), "\"");
++    assert.equal(fold("—"), "-");
++    assert.equal(fold("…"), "...");
++    assert.equal(fold(" "), " ");
++    for (const ch of Object.keys(FOLD)) {
++        for (const c of fold(ch)) assert.ok(keyFor(c));
++    }
++    const tracker = new TextTracker();
++    const { ops } = tracker.update(field("don’t…"));
++    assert.equal(replay(ops), "don't...");
++    // the ellipsis left three characters: deleting it takes three Backspaces
++    const back = tracker.update(field("don’t"));
++    assert.equal(keys(back.ops).filter(k => k === "Backspace").length, 3);
++});
++
++test("appending sends only the new characters", () => {
++    const tracker = new TextTracker();
++    assert.equal(replay(tracker.update(field("h")).ops), "h");
++    assert.equal(replay(tracker.update(field("hi")).ops), "i");
++});
++
++test("composition then an autocorrect replace", () => {
++    const tracker = new TextTracker();
++    let desktop = "";
++    for (const value of ["t", "te", "teh"]) desktop = replay(tracker.update(field(value)).ops, desktop);
++    assert.equal(desktop, "teh");
++    const result = tracker.update(field("the "));
++    assert.deepEqual(keys(result.ops).slice(0, 2), ["Backspace", "Backspace"]);
++    assert.equal(replay(result.ops, desktop), "the ");
++});
++
++test("a swipe word arrives whole, with its space", () => {
++    const tracker = new TextTracker();
++    assert.equal(replay(tracker.update(field("hello ")).ops), "hello ");
++});
++
++test("a word delete sends one Backspace per character", () => {
++    const tracker = new TextTracker();
++    tracker.update(field("one two"));
++    const { ops } = tracker.update(field("one "));
++    assert.deepEqual(keys(ops), ["Backspace", "Backspace", "Backspace"]);
++});
++
++test("Backspace in an empty field still deletes on the desktop", () => {
++    const tracker = new TextTracker();
++    // the caret is between head and tail; Backspace removes a head character
++    const { ops } = tracker.update(HEAD.slice(1) + TAIL);
++    assert.deepEqual(keys(ops), ["Backspace"]);
++    assert.ok(needsReset(HEAD.slice(1) + TAIL, false));
++});
++
++test("accents and emoji go as Unicode, one code point each", () => {
++    const tracker = new TextTracker();
++    const { ops, dropped } = tracker.update(field("é😀"));
++    assert.equal(dropped, 0);
++    assert.deepEqual(ops, [{ unicode: 0xE9 }, { unicode: 0x1F600 }]);
++    // a surrogate pair is one character: one Backspace deletes it
++    const back = tracker.update(field("é"));
++    assert.deepEqual(keys(back.ops), ["Backspace"]);
++});
++
++test("control characters are dropped and counted", () => {
++    const tracker = new TextTracker();
++    const { ops, dropped } = tracker.update(field("a\u0007b"));
++    assert.equal(dropped, 1);
++    assert.equal(replay(ops), "ab");
++    // a dropped character leaves nothing to delete
++    assert.deepEqual(keys(tracker.update(field("a")).ops), ["Backspace"]);
++});
++
++test(`an insert of more than ${INSERT_CAP} code points is refused whole`, () => {
++    const tracker = new TextTracker();
++    assert.equal(tracker.update(field("x".repeat(INSERT_CAP))).refused, false);
++    const fresh = new TextTracker();
++    const result = fresh.update(field("😀".repeat(INSERT_CAP + 1)));
++    assert.equal(result.refused, true);
++    assert.deepEqual(result.ops, []);
++    // nothing recorded: the next value is diffed against the old shadow
++    assert.equal(replay(fresh.update(field("ok")).ops), "ok");
++});
++
++test("sticky Ctrl: lowercased, one-shot, leaves nothing to delete", () => {
++    const modifiers = new Modifiers();
++    const tracker = new TextTracker();
++    modifiers.tap("Control");
++    // autocapitalisation gave "C"
++    const { ops } = tracker.update(field("C"), modifiers);
++    assert.deepEqual(ops.map(op => `${op.key}${op.down ? "+" : "-"}`),
++        ["ControlLeft+", "KeyC+", "KeyC-", "ControlLeft-"]);
++    assert.deepEqual(modifiers.active(), []);
++    // the next character is plain, and deleting the "C" sends no Backspace for it
++    assert.equal(replay(tracker.update(field("Cx"), modifiers).ops), "x");
++    assert.deepEqual(keys(tracker.update(field("Cx".slice(0, 1)), modifiers).ops), ["Backspace"]);
++    assert.deepEqual(keys(tracker.update(field(""), modifiers).ops), []);
++});
++
++test("sticky Shift with Ctrl keeps the Shift", () => {
++    const modifiers = new Modifiers();
++    modifiers.tap("Control");
++    modifiers.tap("Shift");
++    const plan = planChar("t", modifiers.active());
++    assert.deepEqual(plan.ops.filter(op => op.down).map(op => op.key), ["ControlLeft", "ShiftLeft", "KeyT"]);
++    assert.equal(plan.n, 0);
++});
++
++test("sticky Shift alone types the shifted character", () => {
++    const modifiers = new Modifiers();
++    const tracker = new TextTracker();
++    modifiers.tap("Shift");
++    assert.equal(replay(tracker.update(field("a"), modifiers).ops), "A");
++    assert.deepEqual(modifiers.active(), []);
++});
++
++test("a double tap locks a modifier until tapped again", () => {
++    let now = 0;
++    const modifiers = new Modifiers(() => now);
++    modifiers.tap("Alt");
++    now = 200;
++    modifiers.tap("Alt");
++    assert.equal(modifiers.state.Alt, "locked");
++    modifiers.consume();
++    assert.deepEqual(modifiers.active(), ["Alt"]);
++    now = 5000;
++    modifiers.tap("Alt");
++    assert.equal(modifiers.state.Alt, "off");
++    // two slow taps: latch, then off
++    modifiers.tap("Alt");
++    now = 6000;
++    modifiers.tap("Alt");
++    assert.equal(modifiers.state.Alt, "off");
++});
++
++test("the browser's paste, drop and yank are blocked; typing is not", () => {
++    for (const type of ["insertFromPaste", "insertFromPasteAsQuotation", "insertFromDrop", "insertFromYank"]) {
++        assert.ok(isBlockedInputType(type), type);
++    }
++    for (const type of ["insertText", "insertCompositionText", "insertReplacementText", "deleteContentBackward", "insertLineBreak"]) {
++        assert.ok(!isBlockedInputType(type), type);
++    }
++});
++
++test("the field resets after whitespace, when long, never while composing", () => {
++    assert.equal(needsReset(EMPTY, false), false);
++    assert.equal(needsReset(field("abc"), false), false);
++    assert.equal(needsReset(field("abc "), false), true);
++    assert.equal(needsReset(field("abc\n"), false), true);
++    assert.equal(needsReset(field("x".repeat(33)), false), true);
++    assert.equal(needsReset(field("abc "), true), false);
++    assert.equal(needsReset("abc", false), true);
++});
++
++test("caret moves become arrows", () => {
++    const value = field("abc");
++    const home = value.length - TAIL.length;
++    assert.equal(caretMove(value, home, home), null);
++    assert.deepEqual(caretMove(value, home - 2, home - 2), { arrows: -2, snap: true });
++    assert.deepEqual(caretMove(value, home + 1, home + 1), { arrows: 1, snap: true });
++    assert.deepEqual(caretMove(value, home - 2, home), { arrows: 0, snap: true });
++    // an emoji is one code point, two UTF-16 units
++    const emoji = field("a😀");
++    const end = emoji.length - TAIL.length;
++    assert.deepEqual(caretMove(emoji, end - 2, end - 2), { arrows: -1, snap: true });
++});
++
++test("text typed after the caret moved into the tail is still diffed", () => {
++    const tracker = new TextTracker();
++    tracker.update(field("ab"));
++    const { ops } = tracker.update(HEAD + "ab" + TAIL.slice(0, 1) + "x" + TAIL.slice(1));
++    // the tail is no longer whole: only its last occurrence is stripped, so
++    // what is left reads as one sentinel plus x
++    assert.equal(replay(ops), "x");
++});

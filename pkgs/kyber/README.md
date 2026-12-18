@@ -1,7 +1,7 @@
 # pkgs/kyber: Kyber 0.29.0 from source
 
 Kyber (the remote-desktop streaming stack, AGPL-3.0) built from the same pinned commits and with
-the same five patches as `work/Dockerfile`. Every source is a fixed-output download pinned in
+the same six patches as `work/Dockerfile`. Every source is a fixed-output download pinned in
 `sources.json`, so the builds themselves run offline in the Nix sandbox.
 
 | Attribute (`packages.x86_64-linux.`) | What |

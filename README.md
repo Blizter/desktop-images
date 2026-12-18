@@ -99,7 +99,7 @@ a store path can be reachable without being on `PATH`.
 
 ### Kyber package (`pkgs/kyber`)
 
-`nix build .#kyber` builds Kyber 0.29.0 from source: the same pinned commits and the same five
+`nix build .#kyber` builds Kyber 0.29.0 from source: the same pinned commits and the same six
 patches as `work/Dockerfile` (`kyber-patches`, a flake check, fails if the two copies differ), every source a fixed-output download pinned in
 `pkgs/kyber/sources.json`, so the build runs offline in the sandbox. Outputs:
 `packages.x86_64-linux.{kyber,kymedia,kynput,kyber-web,kyber-source,fixedOutputs}`,
@@ -172,7 +172,7 @@ Dockerfile). VLC and libvlcjni are left out (client only), as there.
 7. **Version string**: with no git history in the sandbox, `VERGEN_GIT_DESCRIBE=0.29.0` is set
    (Kyber's build scripts honour it); `kycontroller` logs `Revision 0.29.0`.
 8. **Patches** apply with `patch -p1` (as `git apply` does there), in the same trees and before
-   the same builds: kynput's (kynput and kyber), kyctl's (kyber), the two web ones (kyber-web).
+   the same builds: kynput's (kynput and kyber), kyctl's (kyber), the three web ones (kyber-web).
 9. **chart.js** is a fixed-output download (the Dockerfile's `curl` plus `sha256sum -c`), and the
    `grep` that fails the build when Kyber names another version is kept.
 10. **Programs**: `bin/kycontroller` is a wrapper (`PATH` gets `$out/bin`; the real binary is in
