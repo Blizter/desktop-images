@@ -147,16 +147,22 @@ let
           blank = blanks[(cycle - 1) % len(blanks)]
           mark = journal_mark()
           holder = desktop.execute("ss -uanp 'sport = :8443' | tail -n +2")[1].strip()
-          answer = probe("open", url=url, blank=blank)
-          opened = answer["at"]
-          started = time.monotonic()
-          frame = None
-          while time.monotonic() - started < 60:
-              if any("First video frame rendered" in e for e in events_since(opened)):
-                  frame = time.monotonic() - started
+          for attempt in (1, 2):
+              answer = probe("open", url=url, blank=blank)
+              opened = answer["at"]
+              started = time.monotonic()
+              frame = None
+              while time.monotonic() - started < 60:
+                  if any("First video frame rendered" in e for e in events_since(opened)):
+                      frame = time.monotonic() - started
+                      break
+                  time.sleep(0.5)
+              log = kyber_log(mark)
+              # A page that never reached Kyber (no login: on a loaded host Chromium can abort its
+              # own wasm download) says nothing about the data plane: once more, reported.
+              if frame is not None or "Logging in" in log or attempt == 2:
                   break
-              time.sleep(0.5)
-          log = kyber_log(mark)
+              print(f"RETRY cycle {cycle}: the page never signed in to Kyber; its last events\n" + "\n".join(events_since(opened)[-5:]))
           events = events_since(opened)
           addr_in_use = log.count("AddrInUse")
           label = f"cycle {cycle} (after {blank} s on about:blank)"
@@ -179,7 +185,11 @@ let
 
       if timings:
           print(f"TIME first frame after opening: min {min(timings):.1f} s, max {max(timings):.1f} s, over {len(timings)} cycles")
-      probe("stop")
+      # The probe exits on stop without an answer.
+      client.succeed(f"echo {shlex.quote(json.dumps(dict(id=command_id[0] + 1, op='stop')))} >>/tmp/probe.cmd")
+      whole = kyber_log(since_all)
+      for line in ["Starting common Kymux server", "Stopping shared Kymux infrastructure", "Kymux start rejected", "Session started"]:
+          print(f"COUNT {line}: {whole.count(line)}")
       print("KYBER log lines naming the data plane\n" + "\n".join(
           l for l in kyber_log(since_all).splitlines() if any(k in l for k in ["Kymux", "kymux", "AddrInUse", "Session st", "takes over"]))[-6000:])
       assert not failures, failures
