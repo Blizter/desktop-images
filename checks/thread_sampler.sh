@@ -8,7 +8,7 @@ while true; do
     age=$(ps -o etimes= -p "$p" | tr -d ' ')
     if [ "${age:-0}" -ge 4 ] && [ ! -e "/tmp/samples/$p" ]; then
       mkdir -p "/tmp/samples/$p"
-      for t in /proc/$p/task/*; do
+      for t in "/proc/$p"/task/*; do
         echo "tid=$(basename "$t") comm=$(cat "$t/comm") state/utime/stime=$(awk '{print $3,$14,$15}' "$t/stat") syscall=$(cut -d' ' -f1-3 "$t/syscall" 2>&1) wchan=$(cat "$t/wchan")"
       done > "/tmp/samples/$p/threads" 2>&1
     fi
