@@ -63,11 +63,11 @@ stdenv.mkDerivation {
 
   dontConfigure = true;
   # The Unicode input policy's unit tests (kynput-xtest-input.patch: rate cap, keycode reuse,
-  # keysyms, spare keycodes); pure, no X server. Release profile: the build's dependencies are reused.
+  # keysyms, spare keycodes; X protocol errors skipped); pure, no X server. Release profile: the build's dependencies are reused.
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    cargo test --release -p kynput --lib --features sdl2 -- linux::utils::unicode_input
+    cargo test --release -p kynput --lib --features sdl2 -- linux::utils::unicode_input linux::utils::xtest_utils
     runHook postCheck
   '';
 

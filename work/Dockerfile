@@ -179,8 +179,10 @@ FROM sources AS web
 WORKDIR /src/kyber-web
 # Our changes to the web client (patches/README.md): without a handoff, back to the portal; 200 ms
 # of audio buffered; a soft keyboard on touch devices. Before the build: it bundles ui.js and script.js.
-COPY work/patches/kyber-web-portal-login.patch work/patches/kyber-web-audio-buffer.patch work/patches/kyber-web-soft-keyboard.patch /tmp/
-RUN git apply /tmp/kyber-web-portal-login.patch /tmp/kyber-web-audio-buffer.patch /tmp/kyber-web-soft-keyboard.patch
+COPY work/patches/kyber-web-portal-login.patch work/patches/kyber-web-audio-buffer.patch work/patches/kyber-web-soft-keyboard.patch \
+    work/patches/kynput-xtest-input.patch /tmp/
+RUN git apply /tmp/kyber-web-portal-login.patch /tmp/kyber-web-audio-buffer.patch /tmp/kyber-web-soft-keyboard.patch \
+    && git -C kysdk/kynput apply /tmp/kynput-xtest-input.patch
 RUN --mount=type=cache,id=cargo-registry-web,target=/opt/cargo/registry \
     --mount=type=cache,id=cargo-git-web,target=/opt/cargo/git \
     --mount=type=cache,id=target-web,target=/src/kyber-web/target,sharing=locked \

@@ -66,6 +66,8 @@ stdenv.mkDerivation (finalAttrs: {
     # the kysdk submodule is the tree already pinned for the native build
     rm -rf kysdk
     cp -r --no-preserve=mode ${src} kysdk
+    # the client's keyboard and mouse keep their queue to the network when it is full for a moment
+    patch -d kysdk/kynput -p1 < ${patches.kynput}
   '';
 
   # package.json's test script (node --test, offline): the portal handoff parser and the soft

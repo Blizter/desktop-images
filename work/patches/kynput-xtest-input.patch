@@ -997,10 +997,10 @@ index 0000000..9cc301b
 +}
 diff --git a/kynput/src/linux/utils/xtest_utils.rs b/kynput/src/linux/utils/xtest_utils.rs
 new file mode 100644
-index 0000000..475b3c1
+index 0000000..ed7b6e0
 --- /dev/null
 +++ b/kynput/src/linux/utils/xtest_utils.rs
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,249 @@
 +// Project Kyber: xtest_utils.rs
 +// Copyright © 2022-2026 Kyber SAS
 +// SPDX-License-Identifier: LicenseRef-Kyber-Commercial OR AGPL-3.0-or-later
@@ -1076,19 +1076,23 @@ index 0000000..475b3c1
 +
 +    fn poll(&self) -> Result<()> {
 +        let mut mapping = self.mapping.borrow_mut();
-+        while let Some(event) = self.conn.poll_for_event()? {
-+            if let xcb::Event::X(xcb::x::Event::MappingNotify(event)) = event {
-+                let ours = event.request() == xcb::x::Mapping::Keyboard
-+                    && event.count() == 1
-+                    && mapping.own.front() == Some(&event.first_keycode());
-+                if ours {
-+                    mapping.own.pop_front();
-+                } else if event.request() != xcb::x::Mapping::Pointer {
-+                    mapping.changed = true;
-+                    mapping.own.clear();
++        drain(
++            || self.conn.poll_for_event(),
++            |err| matches!(err, xcb::Error::Protocol(_)),
++            |event| {
++                if let xcb::Event::X(xcb::x::Event::MappingNotify(event)) = event {
++                    let ours = event.request() == xcb::x::Mapping::Keyboard
++                        && event.count() == 1
++                        && mapping.own.front() == Some(&event.first_keycode());
++                    if ours {
++                        mapping.own.pop_front();
++                    } else if event.request() != xcb::x::Mapping::Pointer {
++                        mapping.changed = true;
++                        mapping.own.clear();
++                    }
 +                }
-+            }
-+        }
++            },
++        )?;
 +
 +        Ok(())
 +    }
@@ -1190,6 +1194,62 @@ index 0000000..475b3c1
 +        self.sync()
 +    }
 +}
++
++/// Reads every pending event. An X protocol error (a request the server
++/// refused) is logged and skipped: only a broken connection is an error, so
++/// one stray error cannot end the keyboard's or the mouse's thread.
++fn drain<T, E: std::fmt::Display>(
++    mut next: impl FnMut() -> std::result::Result<Option<T>, E>,
++    is_protocol: impl Fn(&E) -> bool,
++    mut handle: impl FnMut(T),
++) -> std::result::Result<(), E> {
++    loop {
++        match next() {
++            Ok(Some(event)) => handle(event),
++            Ok(None) => return Ok(()),
++            Err(err) if is_protocol(&err) => log::warn!("X protocol error, ignored: {err}"),
++            Err(err) => return Err(err),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::drain;
++
++    #[derive(Debug, PartialEq)]
++    enum Fake {
++        Protocol,
++        Connection,
++    }
++
++    impl std::fmt::Display for Fake {
++        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
++            write!(f, "{self:?}")
++        }
++    }
++
++    fn run(mut items: Vec<Result<Option<u8>, Fake>>) -> (Result<(), Fake>, Vec<u8>) {
++        items.reverse();
++        let mut seen = Vec::new();
++        let result = drain(|| items.pop().unwrap_or(Ok(None)), |e| *e == Fake::Protocol, |e| seen.push(e));
++        (result, seen)
++    }
++
++    #[test]
++    fn a_protocol_error_is_skipped() {
++        let (result, seen) = run(vec![Ok(Some(1)), Err(Fake::Protocol), Ok(Some(2)), Ok(None), Ok(Some(3))]);
++        assert_eq!(result, Ok(()));
++        assert_eq!(seen, vec![1, 2]);
++    }
++
++    #[test]
++    fn a_connection_error_ends_it() {
++        let (result, seen) = run(vec![Ok(Some(1)), Err(Fake::Connection), Ok(Some(2))]);
++        assert_eq!(result, Err(Fake::Connection));
++        assert_eq!(seen, vec![1]);
++    }
++}
 diff --git a/kynput/src/service_config.rs b/kynput/src/service_config.rs
 index 27d84c1..6be6e5b 100644
 --- a/kynput/src/service_config.rs
@@ -1201,6 +1261,39 @@ index 27d84c1..6be6e5b 100644
 +    /// Whether characters outside the keymap (`Payload::Unicode`) are typed.
 +    pub unicode_input: bool,
  }
+diff --git a/kynput/src/wasm/client_keyboard.rs b/kynput/src/wasm/client_keyboard.rs
+index 5b95123..189993e 100644
+--- a/kynput/src/wasm/client_keyboard.rs
++++ b/kynput/src/wasm/client_keyboard.rs
+@@ -63,6 +63,12 @@ impl KeyboardProducer {
+         };
+ 
+         let ret = consumer.consume(pkt);
++        if let Err(crate::Error::QueueFull) = ret {
++            // The network queue is full for now (a burst, e.g. a soft keyboard's):
++            // this key is lost, the keyboard is kept.
++            warn!("Input queue full: key dropped");
++            return Ok(());
++        }
+         if let Err(err) = ret {
+             warn!("Consume failed. Drop consumer");
+             *consumer_lock = None;
+diff --git a/kynput/src/wasm/client_mouse.rs b/kynput/src/wasm/client_mouse.rs
+index d36b1e2..1790440 100644
+--- a/kynput/src/wasm/client_mouse.rs
++++ b/kynput/src/wasm/client_mouse.rs
+@@ -86,6 +86,11 @@ impl MouseProducer {
+         };
+ 
+         let ret = router.consume(pkt);
++        if let Err(crate::Error::QueueFull) = ret {
++            // The network queue is full for now: this event is lost, the mouse is kept.
++            warn!("Input queue full: mouse event dropped");
++            return Ok(());
++        }
+         if let Err(err) = ret {
+             warn!("Consume failed. Drop router");
+             *router_lock = None;
 diff --git a/kynputservice/src/config.rs b/kynputservice/src/config.rs
 index 4a5b9bf..9c33d5e 100644
 --- a/kynputservice/src/config.rs
