@@ -11,7 +11,7 @@ run in order and answered in /tmp/probe.cmd.out (one result per step), then the 
   {"click": SELECTOR}    a mouse click in the middle of that element (Input.dispatchMouseEvent)
   {"compose": TEXT}      Input.imeSetComposition: TEXT as the IME's composition, caret at its end
   {"insert": TEXT}       Input.insertText: TEXT committed, replacing any composition
-  {"key": CODE, "text": T}  Input.dispatchKeyEvent keyDown (with T) and keyUp, as a hardware key
+  {"key": CODE, "text": T, "name": KEY}  Input.dispatchKeyEvent keyDown (with T) and keyUp, as a hardware key
   {"keydown": CODE, "text": T, "repeat": BOOL}, {"keyup": CODE}  the two halves (repeat: autoRepeat)
   {"sleep": SECONDS}
   {"events": N}          the last N console and network events collected so far
@@ -152,8 +152,10 @@ def run_step(cdp, step):
         return cdp.call("Input.insertText", text=step["insert"])
     if "key" in step:
         text = step.get("text", "")
-        down = cdp.call("Input.dispatchKeyEvent", type="keyDown", code=step["key"], key=text or step["key"], text=text)
-        cdp.call("Input.dispatchKeyEvent", type="keyUp", code=step["key"], key=text or step["key"])
+        key = step.get("name") or text or step["key"]
+        down = cdp.call("Input.dispatchKeyEvent", type="keyDown", code=step["key"], key=key, text=text,
+                        windowsVirtualKeyCode=step.get("keyCode", 0))
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", code=step["key"], key=key, windowsVirtualKeyCode=step.get("keyCode", 0))
         return down
     if "keydown" in step:
         text = step.get("text", "")

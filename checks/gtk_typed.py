@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A GTK 3 text view for the browser test (test-only, not in the image): what is typed into it is
 written to FILE (UTF-8) on every change, and Ctrl+C touches FILE.ctrlc instead of typing.
-SIGUSR1 makes it lag: for 4 s its main loop is blocked 300 ms out of every 350, as a busy
-application's is (it reads keymap changes late).
+SIGUSR1 makes it lag: its main loop is blocked for 300 ms, as a busy application's is (it reads
+the events and keymap changes sent meanwhile late).
 
 Usage: gtk_typed.py FILE
 """
@@ -35,14 +35,11 @@ def key(_view, event):
 
 
 def lag():
-    blocks = [12]
-
     def block():
         time.sleep(0.3)
-        blocks[0] -= 1
-        return blocks[0] > 0
+        return False
 
-    GLib.timeout_add(50, block)
+    GLib.timeout_add(1, block)
     return True
 
 

@@ -193,6 +193,13 @@ let
       tail = typed()[len(expected):]
       check("a held key arrives once (X autorepeat is off here)", tail == b"y", repr(tail))
       expected = typed()
+      # 9b. A hardware key pressed while soft-keyboard keys are still queued goes after them.
+      line = "abcdefghij" * 10
+      probe_steps([{"insert": line}, {"key": "Enter", "text": "\r", "name": "Enter", "keyCode": 13}])
+      expected += line.encode() + b"\n"
+      settles_at(expected, "100 typed characters, then a hardware Enter: the text, then the newline")
+      # From here X autorepeats keys again, as in production: a key held too long would show.
+      desktop.succeed("as-desktop xset r on")
       # 10. Ordering of keys and Unicode: "cafe", then the Backspace and é an autocorrect makes.
       for _ in range(10):
           probe_steps([{"insert": "cafe"}, {"eval": "document.execCommand('delete')"}, {"insert": "\u00e9"}, {"insert": "\n"}])
@@ -204,15 +211,37 @@ let
       probe_steps([{"eval": "document.execCommand('delete')"}, {"insert": "\n"}])
       expected += b"ab\n"
       settles_at(expected, "one Backspace deletes the family emoji whole")
-      # 12. Cyrillic (every letter outside the layout) into an application that lags: no wrong letter.
-      #     15 distinct letters at once (the default keymap's 15 spare keycodes), then 10 others
-      #     more than a second later, which take the keycodes the first ones used.
+      # 12. Into an application that lags 300 ms: N + 5 distinct new characters at once, N being the
+      #     spare keycodes the server found. Each keycode is bound again only a second after its last
+      #     use: the last 5 are dropped, or typed on keycodes freed meanwhile (the server takes about a
+      #     second for N), never on one rebound early: no character may come out wrong or out of order.
+      #     Then 10 Cyrillic letters more than a second later take keycodes the first ones used.
+      def server_log(pattern):
+          return desktop.execute(f"journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a '{pattern}' | tail -1")[1].strip()
+      found = re.search(r"(\d+) spare keycodes", server_log("spare keycodes"))
+      assert found is not None, "the server logged no spare keycodes"
+      spare = int(found.group(1))
+      print("KEYBOARD spare keycodes:", spare)
+      fresh = "".join(chr(0x4E00 + i) for i in range(spare + 5))
+      second = "\u043f\u0440\u0441\u0442\u0443\u0444\u0445\u0446\u0447\u0448"
       desktop.succeed("pkill -USR1 -f gtk_typed.py")
-      first, second = "\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437\u0438\u0439\u043a\u043b\u043c\u043d\u043e" * 2, "\u043f\u0440\u0441\u0442\u0443\u0444\u0445\u0446\u0447\u0448"
-      probe_steps([{"insert": first}, {"sleep": 1.5}, {"insert": second}, {"insert": "\n"}])
-      expected += (first + second + "\n").encode()
-      settles_at(expected, "30 + 10 Cyrillic letters into a lagging application, byte for byte")
-      print("KEYBOARD spare keycodes:", desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a 'spare keycodes' | tail -2")[1].strip())
+      probe_steps([{"insert": fresh[i:i + 100]} for i in range(0, len(fresh), 100)] + [{"sleep": 1.5}, {"insert": second}, {"insert": "\n"}])
+      deadline, previous = time.monotonic() + 60, None
+      while time.monotonic() < deadline and (typed() != previous or not typed().endswith(b"\n")):
+          previous = typed()
+          time.sleep(1)
+      burst = typed()[len(expected):].decode()
+      new = [c for c in burst if 0x4E00 <= ord(c) < 0x4F00]
+      dropped12 = len(fresh) - len(new)
+      run = server_log("dropped in the last run")
+      print(f"KEYBOARD reuse guard: {len(new)} of {len(fresh)} typed; log: {run}")
+      check("no character came out wrong or out of order in the lagging application",
+            all(ord(b) > ord(a) for a, b in zip(new, new[1:])) and burst == "".join(new) + second + "\n", repr(burst[:8]) + "..." + repr(burst[-14:]))
+      check("what was not typed was dropped and counted (no silent loss)",
+            dropped12 == 0 or f"Unicode input: {dropped12} characters dropped in the last run" in run, f"{dropped12} missing; {run}")
+      before = re.search(r"since start \d+ typed, (\d+) dropped", run)
+      dropped_before = int(before.group(1)) if before is not None else 0
+      expected = typed()
       # 13. The server's cap, past the client's: ten inserts of 100 non-US characters at once (each
       #     under the client's 128). The bucket refills while the server types (two X round trips a
       #     character), so what it may type is 128 plus 64 a second of the time it took.
@@ -230,13 +259,13 @@ let
       burst = typed()[len(expected):].decode()
       count = burst.count("\u0436")
       check("the server caps a flood of 1000 non-US characters (128, then 64 a second)",
-            count < 1000 and count <= 128 + 64 * elapsed + 64 and burst.endswith("\n"), f"{count} typed in {elapsed:.1f} s")
+            count < 1000 and count <= 128 + 64 * elapsed + 64, f"{count} typed in {elapsed:.1f} s")
+      check("and nothing else arrived (X autorepeat on)", burst == "\u0436" * count + "\n", repr(burst[-20:]))
       run = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a 'dropped in the last run' | tail -1")[1].strip()
       print("KEYBOARD server cap log:", run)
-      # Drops come in runs, each logged once it ends; nothing earlier in this test was dropped, so the
-      # total since start is this flood's.
+      # Drops come in runs, each logged once it ends: the total since start, less step 12's.
       total = re.search(r"since start \d+ typed, (\d+) dropped", run)
-      check("the server logs the dropped count, and only a count", total is not None and int(total.group(1)) == 1000 - count and "\u0436" not in run, run)
+      check("the server logs the dropped count, and only a count", total is not None and int(total.group(1)) - dropped_before == 1000 - count and "\u0436" not in run, run)
       expected = typed()
       # 8. A tap on the desktop closes the keyboard.
       probe_steps([{"click": "#canvas"}])
