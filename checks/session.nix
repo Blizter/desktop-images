@@ -125,6 +125,7 @@ let
           'allowed_identifiers = ["test-subject"]',
           "clipboard_allow_copy = false",
           "clipboard_allow_paste = false",
+          "unicode_input = true",
       ]:
           check(f"config has {line}", line in config.splitlines())
       for section in ["kycontroller.auth.basic", "kycontroller.auth.jwt"]:

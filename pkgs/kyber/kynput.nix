@@ -1,6 +1,7 @@
 # kynput: libkynput (cargo-c, installed so kynput-sys finds it with pkg-config) and kynputserver.
 # build-linux.sh's steps (SDL2 as its contrib script builds it: ./sdl2.nix), without the examples.
-# work/patches/kynput-xtest-input.patch: keys and buttons through XTEST when there is no uinput.
+# work/patches/kynput-xtest-input.patch: keys and buttons through XTEST when there is no uinput,
+# and Unicode input (characters outside the keymap) through an XTEST keymap change.
 {
   lib,
   stdenv,
@@ -61,7 +62,14 @@ stdenv.mkDerivation {
   '';
 
   dontConfigure = true;
-  doCheck = false;
+  # The Unicode input policy's unit tests (kynput-xtest-input.patch: rate cap, keycode reuse,
+  # keysyms, spare keycodes); pure, no X server. Release profile: the build's dependencies are reused.
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    cargo test --release -p kynput --lib --features sdl2 -- linux::utils::unicode_input
+    runHook postCheck
+  '';
 
   buildPhase = ''
     runHook preBuild

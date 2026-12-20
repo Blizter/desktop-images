@@ -1,19 +1,74 @@
+diff --git a/kynput-rs/src/lib.rs b/kynput-rs/src/lib.rs
+index ee44e8d..47a8502 100644
+--- a/kynput-rs/src/lib.rs
++++ b/kynput-rs/src/lib.rs
+@@ -343,6 +343,7 @@ impl ServiceConfig {
+         clipboard_allow_copy: bool,
+         clipboard_allow_paste: bool,
+         keyboard_key_repeat: bool,
++        unicode_input: bool,
+     ) -> Self {
+         Self {
+             ptr: unsafe {
+@@ -352,6 +353,7 @@ impl ServiceConfig {
+                     clipboard_allow_copy,
+                     clipboard_allow_paste,
+                     keyboard_key_repeat,
++                    unicode_input,
+                 )
+             },
+         }
+diff --git a/kynput-rs/tests/client_server.rs b/kynput-rs/tests/client_server.rs
+index e0c3ac1..8eb5224 100644
+--- a/kynput-rs/tests/client_server.rs
++++ b/kynput-rs/tests/client_server.rs
+@@ -229,7 +229,7 @@ fn server_thread() {
+ 
+     let config = kynput_rs::Config::default_dummy_host(
+         kynput_rs::HostConfig::new(vec![]),
+-        kynput_rs::ServiceConfig::new(kynput_rs::CursorFormat::Raw, false, false, false, true),
++        kynput_rs::ServiceConfig::new(kynput_rs::CursorFormat::Raw, false, false, false, true, true),
+     );
+     let pipeline = kynput_rs::Pipeline::new(config);
+ 
+diff --git a/kynput/src/capi/mod.rs b/kynput/src/capi/mod.rs
+index ca128ee..b47bbab 100644
+--- a/kynput/src/capi/mod.rs
++++ b/kynput/src/capi/mod.rs
+@@ -1512,6 +1512,7 @@ pub extern "C" fn kynput_service_config_new(
+     clipboard_allow_copy: bool,
+     clipboard_allow_paste: bool,
+     keyboard_key_repeat: bool,
++    unicode_input: bool,
+ ) -> Box<ServiceConfig> {
+     Box::new(ServiceConfig {
+         config: crate::ServiceConfig {
+@@ -1520,6 +1521,7 @@ pub extern "C" fn kynput_service_config_new(
+             clipboard_allow_copy,
+             clipboard_allow_paste,
+             keyboard_key_repeat,
++            unicode_input,
+         },
+     })
+ }
 diff --git a/kynput/src/linux/host_keyboard.rs b/kynput/src/linux/host_keyboard.rs
-index c1ee2e0..2947a09 100644
+index c1ee2e0..1d6de54 100644
 --- a/kynput/src/linux/host_keyboard.rs
 +++ b/kynput/src/linux/host_keyboard.rs
-@@ -19,6 +19,7 @@
+@@ -19,23 +19,41 @@
  // along with this program.  If not, see <http://www.gnu.org/licenses/>.
  
  use std::sync::Arc;
 +use std::time::{Duration, Instant};
  
  use evdev_rs::{InputEvent as EvdevEvent, TimeVal, UInputDevice, enums::*};
- use log::{error, warn};
-@@ -26,16 +27,37 @@ use log::{error, warn};
+-use log::{error, warn};
++use log::{error, info, warn};
+ 
  use crate::linux::uinput_generated::keyboard::DESC;
  use crate::linux::utils::keycode_convert::scancode_to_keycode;
  use crate::linux::utils::uinput_utils::plug_device;
++use crate::linux::utils::unicode_input::{Keymap, Outcome, UnicodeTyper};
 +use crate::linux::utils::xtest_utils::XtestSink;
  use crate::pipeline::{InputConsumerHandle, InputHandler};
  use crate::utils::threaded_consumer::{ThreadedConsumer, ThreadedConsumerBackend};
@@ -24,11 +79,10 @@ index c1ee2e0..2947a09 100644
 +    InputType, KeyboardKey, Payload, UnicodeInput,
  };
  
-+/// Characters typed as Unicode (a soft keyboard's characters outside the keymap) go
-+/// at most 64 a second; at most 128 wait their turn, and the rest are dropped.
-+const UNICODE_INTERVAL: Duration = Duration::from_micros(15_625);
-+const UNICODE_BACKLOG: u32 = 128;
-+const UNICODE_REPORT_EVERY: Duration = Duration::from_secs(10);
++/// Keys going through uinput reach X by way of the kernel and the X server's
++/// input driver, Unicode through XTEST: before XTEST types, the keys sent
++/// through uinput this recently are given that long to land, so they keep their order.
++const UINPUT_SETTLE: Duration = Duration::from_millis(30);
 +
 +/// Where keys go: a uinput device, or the X server's XTEST extension where the
 +/// kernel offers no uinput.
@@ -40,17 +94,13 @@ index c1ee2e0..2947a09 100644
  struct Backend {
 -    device: UInputDevice,
 +    sink: Sink,
-+    /// XTEST for Unicode when keys go through uinput.
-+    unicode_xtest: Option<XtestSink>,
-+    unicode_next: Instant,
-+    /// Counts only, never the characters: they may be a password.
-+    unicode_dropped: u64,
-+    unicode_failed: u64,
-+    unicode_reported: Option<Instant>,
++    /// Unicode input (None: turned off, or no X server to type it with).
++    unicode: Option<Unicode>,
++    last_uinput_key: Option<Instant>,
      device_name: &'static str,
      listener: Option<Box<dyn InputEventListener + Send>>,
  }
-@@ -45,7 +67,19 @@ impl Backend {
+@@ -45,7 +63,33 @@ impl Backend {
          device_name: &'static str,
          config: HostKeyboardConfig,
      ) -> Result<Box<dyn ThreadedConsumerBackend>> {
@@ -62,30 +112,48 @@ index c1ee2e0..2947a09 100644
 +                Sink::Xtest(XtestSink::connect()?)
 +            }
 +        };
-+        let unicode_xtest = match sink {
-+            Sink::Uinput(_) => XtestSink::connect()
-+                .map_err(|err| warn!("No XTEST for Unicode input ({err}): it is dropped"))
-+                .ok(),
-+            Sink::Xtest(_) => None,
++        let unicode = if !config.unicode {
++            info!("Unicode input disabled");
++            None
++        } else {
++            // Typed through XTEST even when keys go through uinput.
++            let xtest = match sink {
++                Sink::Uinput(_) => match XtestSink::connect() {
++                    Ok(xtest) => Some(xtest),
++                    Err(err) => {
++                        warn!("No XTEST for Unicode input ({err}): it is dropped");
++                        None
++                    }
++                },
++                Sink::Xtest(_) => None,
++            };
++            Some(Unicode {
++                typer: UnicodeTyper::new(Instant::now()),
++                xtest,
++            })
 +        };
  
          if let Some(listener) = &config.listener {
              listener.on_event(&InputEvent {
-@@ -57,7 +91,12 @@ impl Backend {
+@@ -57,13 +101,15 @@ impl Backend {
          }
  
          Ok(Box::new(Self {
 -            device,
 +            sink,
-+            unicode_xtest,
-+            unicode_next: Instant::now(),
-+            unicode_dropped: 0,
-+            unicode_failed: 0,
-+            unicode_reported: None,
++            unicode,
++            last_uinput_key: None,
              device_name,
              listener: config.listener,
          }))
-@@ -75,6 +114,11 @@ impl Backend {
+     }
+ 
+-    fn inject_key(&self, key: &KeyboardKey) -> Result<()> {
++    fn inject_key(&mut self, key: &KeyboardKey) -> Result<()> {
+         let ts = TimeVal::new(0, 0);
+ 
+         // Scancode conversion => Linux keycode. Check KeyboardKey's
+@@ -75,6 +121,12 @@ impl Backend {
              return Ok(());
          };
  
@@ -93,11 +161,12 @@ index c1ee2e0..2947a09 100644
 +            Sink::Uinput(device) => device,
 +            Sink::Xtest(xtest) => return xtest.key(keycode, key.pressed),
 +        };
++        self.last_uinput_key = Some(Instant::now());
 +
          let ev_code = if let Some(ev_key) = int_to_ev_key(keycode.into()) {
              EventCode::EV_KEY(ev_key)
          } else {
-@@ -83,13 +127,57 @@ impl Backend {
+@@ -83,17 +135,86 @@ impl Backend {
          };
  
          let sys_event = EvdevEvent::new(&ts, &ev_code, key.pressed as i32);
@@ -110,55 +179,87 @@ index c1ee2e0..2947a09 100644
  
          Ok(())
      }
-+
-+    /// Never fails the consumer: a character that cannot be typed is counted.
-+    fn inject_unicode(&mut self, input: &UnicodeInput) {
-+        let now = Instant::now();
-+        let start = self.unicode_next.max(now);
-+        if input.character.is_control() || start > now + UNICODE_INTERVAL * UNICODE_BACKLOG {
-+            self.unicode_dropped += 1;
-+            self.report_unicode();
-+            return;
-+        }
-+        // Waits in this thread, so the keys after the character keep their order.
-+        std::thread::sleep(start - now);
-+        self.unicode_next = start + UNICODE_INTERVAL;
-+
-+        let xtest = match &mut self.sink {
-+            Sink::Xtest(xtest) => Some(xtest),
-+            Sink::Uinput(_) => self.unicode_xtest.as_mut(),
-+        };
-+        let typed = match xtest {
-+            Some(xtest) => xtest.unicode(input.character),
-+            None => Err(Error::NotFound),
-+        };
-+        if let Err(err) = typed {
-+            self.unicode_failed += 1;
-+            if self.unicode_failed == 1 {
-+                warn!("Unicode input failed: {err}");
-+            }
-+            self.report_unicode();
-+        }
-+    }
-+
-+    fn report_unicode(&mut self) {
-+        if self
-+            .unicode_reported
-+            .is_some_and(|at| at.elapsed() < UNICODE_REPORT_EVERY)
-+        {
-+            return;
-+        }
-+        self.unicode_reported = Some(Instant::now());
-+        warn!(
-+            "Unicode input: {} characters dropped (rate cap or control), {} failed, since start",
-+            self.unicode_dropped, self.unicode_failed
-+        );
-+    }
  }
  
++struct Unicode {
++    typer: UnicodeTyper,
++    /// Its own XTEST connection when keys go through uinput.
++    xtest: Option<XtestSink>,
++}
++
++impl Backend {
++    /// Never fails the consumer: a character that cannot be typed is counted.
++    fn inject_unicode(&mut self, input: &UnicodeInput) {
++        let Some(unicode) = self.unicode.as_mut() else {
++            return;
++        };
++        let keymap = match &mut self.sink {
++            Sink::Xtest(xtest) => xtest,
++            Sink::Uinput(_) => {
++                if let Some(at) = self.last_uinput_key {
++                    let since = at.elapsed();
++                    if since < UINPUT_SETTLE {
++                        std::thread::sleep(UINPUT_SETTLE - since);
++                    }
++                    self.last_uinput_key = None;
++                }
++                match unicode.xtest.as_mut() {
++                    Some(xtest) => xtest,
++                    None => {
++                        unicode.typer.dropped += 1;
++                        return;
++                    }
++                }
++            }
++        };
++        let failed = unicode.typer.failed;
++        let outcome = unicode.typer.type_char(keymap, input.character, Instant::now());
++        if outcome == Outcome::Dropped && unicode.typer.dropped == 1 {
++            warn!("Unicode input: dropping characters (rate cap, no free keycode, or not typable)");
++        }
++        if outcome == Outcome::Failed && failed == 0 {
++            warn!("Unicode input: the X server refused a keymap change or a key");
++        }
++    }
++
++    /// Logs a run of dropped characters once it has ended. Counts only.
++    fn report_unicode(&mut self) {
++        let Some(unicode) = self.unicode.as_mut() else {
++            return;
++        };
++        if let Some(run) = unicode.typer.ended_run(Instant::now()) {
++            warn!(
++                "Unicode input: {run} characters dropped in the last run; since start {} typed, {} dropped, {} failed",
++                unicode.typer.typed, unicode.typer.dropped, unicode.typer.failed
++            );
++        }
++    }
++}
++
  impl Drop for Backend {
-@@ -109,6 +197,10 @@ impl ThreadedConsumerBackend for Backend {
+     fn drop(&mut self) {
++        // Empty the keycodes this session bound.
++        if let Some(unicode) = self.unicode.as_mut() {
++            let bound = unicode.typer.bound();
++            let keymap: Option<&mut XtestSink> = match &mut self.sink {
++                Sink::Xtest(xtest) => Some(xtest),
++                Sink::Uinput(_) => unicode.xtest.as_mut(),
++            };
++            if let Some(keymap) = keymap {
++                for keycode in bound {
++                    let _ = keymap.bind(keycode, 0);
++                }
++            }
++        }
++
+         if let Some(listener) = &self.listener {
+             listener.on_event(&InputEvent {
+                 device: InputDeviceType::Keyboard,
+@@ -107,8 +228,13 @@ impl Drop for Backend {
+ 
+ impl ThreadedConsumerBackend for Backend {
      fn on_packet(&mut self, pkt: InputPacket) -> Result<()> {
++        self.report_unicode();
          match pkt.payload {
              Payload::Keyboard(ref input) => self.inject_key(input),
 +            Payload::Unicode(ref input) => {
@@ -168,12 +269,68 @@ index c1ee2e0..2947a09 100644
              _ => {
                  error!("Unexpected packet type {:?}", pkt.get_type());
                  Err(Error::InvalidType)
-@@ -165,7 +257,7 @@ impl InputHandler for HostKeyboardHandler {
+@@ -117,12 +243,27 @@ impl ThreadedConsumerBackend for Backend {
+     }
+ }
+ 
+-#[derive(Default)]
+ pub struct HostKeyboardConfig {
+     listener: Option<Box<dyn InputEventListener + Send>>,
++    unicode: bool,
++}
++
++impl Default for HostKeyboardConfig {
++    fn default() -> Self {
++        Self {
++            listener: None,
++            unicode: true,
++        }
++    }
+ }
+ 
+ impl HostKeyboardConfig {
++    /// Whether Unicode input (characters outside the keymap) is typed.
++    pub fn with_unicode(mut self, unicode: bool) -> Self {
++        self.unicode = unicode;
++        self
++    }
++
+     pub fn with_listener(mut self, listener: Box<dyn InputEventListener + Send>) -> Self {
+         self.listener = Some(listener);
+         self
+@@ -131,16 +272,19 @@ impl HostKeyboardConfig {
+ 
+ pub struct HostKeyboardHandler {
+     handler: ThreadedConsumer,
++    unicode: bool,
+ }
+ 
+ impl HostKeyboardHandler {
+     pub const DEVICE_NAME: &'static str = "Kyber keyboard";
+ 
+     pub fn new(config: HostKeyboardConfig) -> Result<Self> {
++        let unicode = config.unicode;
+         let builder = Box::new(move || Backend::create(Self::DEVICE_NAME, config));
+ 
+         Ok(Self {
+             handler: ThreadedConsumer::new("HostKeyboardHandler", builder),
++            unicode,
+         })
+     }
+ }
+@@ -163,9 +307,14 @@ impl InputHandler for HostKeyboardHandler {
+     }
+ 
      fn to_consumer(self: Arc<Self>) -> Option<InputConsumerHandle> {
++        let handled_types = if self.unicode {
++            vec![InputType::Keyboard, InputType::Unicode]
++        } else {
++            vec![InputType::Keyboard]
++        };
          Some(InputConsumerHandle {
              consumer: self,
 -            handled_types: vec![InputType::Keyboard],
-+            handled_types: vec![InputType::Keyboard, InputType::Unicode],
++            handled_types,
          })
      }
  }
@@ -335,21 +492,515 @@ index 06f305c..3e8f51d 100644
  
          Ok(())
      }
+diff --git a/kynput/src/linux/pipeline_config.rs b/kynput/src/linux/pipeline_config.rs
+index b92b7c4..b6441f7 100644
+--- a/kynput/src/linux/pipeline_config.rs
++++ b/kynput/src/linux/pipeline_config.rs
+@@ -42,12 +42,13 @@ impl InputPipelineConfigBuilder for PipelineConfigBuilder {
+         service_config: &ServiceConfig,
+     ) -> Option<InputPipelineConfig> {
+         let mouse_handler_host_config = host_config.clone();
++        let unicode_input = service_config.unicode_input;
+ 
+         let mut builders: Vec<InputHandlerBuilder> = vec![
+             Box::new(|router| Ok(Arc::new(HostGamepadHandler::new(router)?))),
+-            Box::new(|_router| {
++            Box::new(move |_router| {
+                 Ok(Arc::new(HostKeyboardHandler::new(
+-                    HostKeyboardConfig::default(),
++                    HostKeyboardConfig::default().with_unicode(unicode_input),
+                 )?))
+             }),
+             Box::new(|_router| {
 diff --git a/kynput/src/linux/utils/mod.rs b/kynput/src/linux/utils/mod.rs
-index b803ac3..740cbac 100644
+index b803ac3..df1454f 100644
 --- a/kynput/src/linux/utils/mod.rs
 +++ b/kynput/src/linux/utils/mod.rs
-@@ -24,3 +24,4 @@ pub mod rawfd_handler;
+@@ -21,6 +21,8 @@
+ pub mod eventfd_waker;
+ pub mod keycode_convert;
+ pub mod rawfd_handler;
++pub mod unicode_input;
  pub mod uinput_utils;
  pub mod users;
  pub mod xcb_utils;
 +pub mod xtest_utils;
+diff --git a/kynput/src/linux/utils/unicode_input.rs b/kynput/src/linux/utils/unicode_input.rs
+new file mode 100644
+index 0000000..9cc301b
+--- /dev/null
++++ b/kynput/src/linux/utils/unicode_input.rs
+@@ -0,0 +1,464 @@
++// Project Kyber: unicode_input.rs
++// Copyright © 2022-2026 Kyber SAS
++// SPDX-License-Identifier: LicenseRef-Kyber-Commercial OR AGPL-3.0-or-later
++//
++// This file is both under dual license: AGPLv3 and a Commercial one.
++//
++// ----
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU Affero General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU Affero General Public License for more details.
++//
++// You should have received a copy of the GNU Affero General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++//! Characters typed as such (`Payload::Unicode`: a soft keyboard's accents and
++//! emoji), whatever the keymap: each one's keysym is bound to a keycode the
++//! keymap leaves empty, which is pressed and released, as `xdotool type` does.
++//!
++//! The policy lives here, apart from X (the `Keymap` trait), so it can be
++//! tested: a rate cap (a token bucket: 128 at once, 64 a second after that), a
++//! keycode is never bound again within a second of its last use (an application
++//! that lags reads its keymap late), and what is not typable is dropped. Nothing
++//! waits: a character with no token or no free keycode is dropped and counted,
++//! so the keys behind it are never held up.
++
++use std::time::{Duration, Instant};
++
++use crate::Result;
++
++const BURST: f64 = 128.0;
++const PER_SECOND: f64 = 64.0;
++/// A keycode bound to another keysym only this long after its last use.
++const REUSE_AFTER: Duration = Duration::from_secs(1);
++/// A run of drops ends after this long without one (it is then logged).
++const BURST_END: Duration = Duration::from_secs(1);
++/// X11 keysyms for Unicode characters outside Latin-1 (protocol, appendix A).
++const UNICODE_KEYSYM: u32 = 0x0100_0000;
++
++/// What the X server does for us.
++pub(crate) trait Keymap {
++    /// The keycodes the keymap leaves empty, those a crashed session left bound
++    /// to one Unicode keysym, and those of `ours` still bound as `bind` left
++    /// them (with their keysym).
++    fn spare(&mut self, ours: &[(u8, u32)]) -> Result<Vec<Slot>>;
++    /// Whether the keymap changed since the last call, other than by `bind`
++    /// (a layout change): the spare keycodes must be read again.
++    fn changed(&mut self) -> bool;
++    /// Binds `keysym` to `keycode` on every level (0: empties it).
++    fn bind(&mut self, keycode: u8, keysym: u32) -> Result<()>;
++    /// Presses and releases `keycode`, and returns once the server has done so.
++    fn tap(&mut self, keycode: u8) -> Result<()>;
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct Slot {
++    pub keycode: u8,
++    pub keysym: Option<u32>,
++    pub used: Option<Instant>,
++}
++
++impl Slot {
++    pub(crate) fn empty(keycode: u8) -> Self {
++        Self {
++            keycode,
++            keysym: None,
++            used: None,
++        }
++    }
++}
++
++/// Latin-1 characters have their code point as keysym; every other one is
++/// 0x01000000 plus its code point.
++pub(crate) fn keysym_of(character: char) -> u32 {
++    match u32::from(character) {
++        cp @ (0x20..=0x7e | 0xa0..=0xff) => cp,
++        cp => UNICODE_KEYSYM + cp,
++    }
++}
++
++/// Control characters and the bidirectional embedding, override and isolate
++/// controls (which can make text read in another order than it is) are not typed.
++pub(crate) fn typable(character: char) -> bool {
++    !character.is_control()
++        && !matches!(character, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
++}
++
++/// The spare keycodes in a GetKeyboardMapping reply that starts at `first`;
++/// `ours`: what this session bound (a Latin-1 keysym too).
++pub(crate) fn spare_from_mapping(
++    first: u8,
++    per_keycode: usize,
++    keysyms: &[u32],
++    ours: &[(u8, u32)],
++) -> Vec<Slot> {
++    if per_keycode == 0 {
++        return Vec::new();
++    }
++    keysyms
++        .chunks(per_keycode)
++        .zip(first..=u8::MAX)
++        .filter_map(|(row, keycode)| {
++            if row.iter().all(|&keysym| keysym == 0) {
++                return Some(Slot::empty(keycode));
++            }
++            // What `bind` leaves: one keysym on the first levels, nothing else;
++            // a Unicode one (a crashed session's) or one this session bound.
++            let keysym = row[0];
++            let ours = (keysym >= UNICODE_KEYSYM || ours.contains(&(keycode, keysym)))
++                && row.len() >= 2
++                && row[1] == keysym
++                && row[2..].iter().all(|&other| other == 0 || other == keysym);
++            ours.then(|| Slot {
++                keycode,
++                keysym: Some(keysym),
++                used: None,
++            })
++        })
++        .collect()
++}
++
++struct RateCap {
++    tokens: f64,
++    at: Instant,
++}
++
++impl RateCap {
++    fn take(&mut self, now: Instant) -> bool {
++        let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
++        self.tokens = (self.tokens + elapsed * PER_SECOND).min(BURST);
++        self.at = now;
++        if self.tokens >= 1.0 {
++            self.tokens -= 1.0;
++            true
++        } else {
++            false
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum Outcome {
++    Typed,
++    /// Not typable, over the rate cap, or no keycode free.
++    Dropped,
++    /// The X server refused.
++    Failed,
++}
++
++pub(crate) struct UnicodeTyper {
++    cap: RateCap,
++    slots: Option<Vec<Slot>>,
++    pub typed: u64,
++    pub dropped: u64,
++    pub failed: u64,
++    run: u64,
++    last_drop: Option<Instant>,
++}
++
++impl UnicodeTyper {
++    pub(crate) fn new(now: Instant) -> Self {
++        Self {
++            cap: RateCap {
++                tokens: BURST,
++                at: now,
++            },
++            slots: None,
++            typed: 0,
++            dropped: 0,
++            failed: 0,
++            run: 0,
++            last_drop: None,
++        }
++    }
++
++    pub(crate) fn type_char(
++        &mut self,
++        keymap: &mut impl Keymap,
++        character: char,
++        now: Instant,
++    ) -> Outcome {
++        let outcome = self.try_type(keymap, character, now);
++        match outcome {
++            Outcome::Typed => self.typed += 1,
++            Outcome::Dropped => {
++                self.dropped += 1;
++                self.run += 1;
++                self.last_drop = Some(now);
++            }
++            Outcome::Failed => self.failed += 1,
++        }
++        outcome
++    }
++
++    fn try_type(&mut self, keymap: &mut impl Keymap, character: char, now: Instant) -> Outcome {
++        if !typable(character) || !self.cap.take(now) {
++            return Outcome::Dropped;
++        }
++        if self.slots.is_none() || keymap.changed() {
++            let ours: Vec<(u8, u32)> = self
++                .slots
++                .iter()
++                .flatten()
++                .filter_map(|s| s.keysym.map(|keysym| (s.keycode, keysym)))
++                .collect();
++            match keymap.spare(&ours) {
++                Ok(fresh) => self.rescan(fresh),
++                Err(_) => return Outcome::Failed,
++            }
++        }
++        let keysym = keysym_of(character);
++        let Some((keycode, bind)) = self.pick(keysym, now) else {
++            return Outcome::Dropped;
++        };
++        if bind && keymap.bind(keycode, keysym).is_err() {
++            self.forget(keycode);
++            return Outcome::Failed;
++        }
++        match keymap.tap(keycode) {
++            Ok(()) => Outcome::Typed,
++            Err(_) => Outcome::Failed,
++        }
++    }
++
++    /// The new spare list, keeping when each keycode still bound the same way was last used.
++    fn rescan(&mut self, fresh: Vec<Slot>) {
++        let old = self.slots.take().unwrap_or_default();
++        self.slots = Some(
++            fresh
++                .into_iter()
++                .map(|mut slot| {
++                    if let Some(before) = old
++                        .iter()
++                        .find(|o| o.keycode == slot.keycode && o.keysym == slot.keysym)
++                    {
++                        slot.used = before.used;
++                    }
++                    slot
++                })
++                .collect(),
++        );
++    }
++
++    /// A keycode already bound to `keysym` (nothing to bind), else the least
++    /// recently used one not used within `REUSE_AFTER`. None: all are too recent.
++    fn pick(&mut self, keysym: u32, now: Instant) -> Option<(u8, bool)> {
++        let slots = self.slots.as_mut()?;
++        if let Some(slot) = slots.iter_mut().find(|s| s.keysym == Some(keysym)) {
++            slot.used = Some(now);
++            return Some((slot.keycode, false));
++        }
++        let slot = slots
++            .iter_mut()
++            .filter(|s| s.used.is_none_or(|used| now.saturating_duration_since(used) >= REUSE_AFTER))
++            .min_by_key(|s| s.used)?;
++        slot.keysym = Some(keysym);
++        slot.used = Some(now);
++        Some((slot.keycode, true))
++    }
++
++    fn forget(&mut self, keycode: u8) {
++        if let Some(slot) = self.slots.iter_mut().flatten().find(|s| s.keycode == keycode) {
++            slot.keysym = None;
++        }
++    }
++
++    #[cfg(test)]
++    fn spare_count(&self) -> Option<usize> {
++        self.slots.as_ref().map(Vec::len)
++    }
++
++    /// Keycodes this session bound, to be emptied when it ends.
++    pub(crate) fn bound(&self) -> Vec<u8> {
++        self.slots
++            .iter()
++            .flatten()
++            .filter(|s| s.keysym.is_some())
++            .map(|s| s.keycode)
++            .collect()
++    }
++
++    /// The size of a run of drops once it has ended (a second without one),
++    /// for the log. Counts only: the characters may be a password.
++    pub(crate) fn ended_run(&mut self, now: Instant) -> Option<u64> {
++        let last = self.last_drop?;
++        if self.run == 0 || now.saturating_duration_since(last) < BURST_END {
++            return None;
++        }
++        let run = self.run;
++        self.run = 0;
++        Some(run)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[derive(Default)]
++    struct Fake {
++        spare: Vec<Slot>,
++        binds: Vec<(u8, u32)>,
++        taps: Vec<u8>,
++        changed: bool,
++        scans: usize,
++        ours: Vec<(u8, u32)>,
++    }
++
++    impl Fake {
++        fn with(keycodes: impl IntoIterator<Item = u8>) -> Self {
++            Self {
++                spare: keycodes.into_iter().map(Slot::empty).collect(),
++                ..Self::default()
++            }
++        }
++    }
++
++    impl Keymap for Fake {
++        fn spare(&mut self, ours: &[(u8, u32)]) -> Result<Vec<Slot>> {
++            self.scans += 1;
++            self.ours = ours.to_vec();
++            Ok(self.spare.clone())
++        }
++        fn changed(&mut self) -> bool {
++            std::mem::take(&mut self.changed)
++        }
++        fn bind(&mut self, keycode: u8, keysym: u32) -> Result<()> {
++            self.binds.push((keycode, keysym));
++            Ok(())
++        }
++        fn tap(&mut self, keycode: u8) -> Result<()> {
++            self.taps.push(keycode);
++            Ok(())
++        }
++    }
++
++    #[test]
++    fn a_flood_types_the_burst_and_counts_the_rest() {
++        let t0 = Instant::now();
++        let mut keymap = Fake::with([200]);
++        let mut typer = UnicodeTyper::new(t0);
++        for _ in 0..1000 {
++            typer.type_char(&mut keymap, 'é', t0);
++        }
++        assert_eq!((typer.typed, typer.dropped, typer.failed), (128, 872, 0));
++        assert_eq!(keymap.taps.len(), 128);
++        // one keycode, bound once: the same keysym reuses it
++        assert_eq!(keymap.binds, vec![(200, 0xe9)]);
++        assert_eq!(typer.ended_run(t0), None);
++        assert_eq!(typer.ended_run(t0 + BURST_END), Some(872));
++        assert_eq!(typer.ended_run(t0 + BURST_END * 2), None);
++    }
++
++    #[test]
++    fn the_cap_refills_at_64_a_second() {
++        let t0 = Instant::now();
++        let mut keymap = Fake::with([200]);
++        let mut typer = UnicodeTyper::new(t0);
++        for _ in 0..128 {
++            typer.type_char(&mut keymap, 'ж', t0);
++        }
++        assert_eq!(typer.type_char(&mut keymap, 'ж', t0), Outcome::Dropped);
++        let later = t0 + Duration::from_millis(500);
++        let typed = (0..100)
++            .filter(|_| typer.type_char(&mut keymap, 'ж', later) == Outcome::Typed)
++            .count();
++        assert_eq!(typed, 32);
++    }
++
++    #[test]
++    fn a_keycode_is_not_rebound_within_a_second() {
++        let t0 = Instant::now();
++        let mut keymap = Fake::with([100, 101, 102]);
++        let mut typer = UnicodeTyper::new(t0);
++        for c in ['а', 'б', 'в'] {
++            assert_eq!(typer.type_char(&mut keymap, c, t0), Outcome::Typed);
++        }
++        // all three bound just now: a fourth character waits for nobody, it is dropped
++        assert_eq!(typer.type_char(&mut keymap, 'г', t0), Outcome::Dropped);
++        // one already bound needs no keycode
++        let soon = t0 + Duration::from_millis(100);
++        assert_eq!(typer.type_char(&mut keymap, 'б', soon), Outcome::Typed);
++        assert_eq!(keymap.binds.len(), 3);
++        // a second later the least recently used one (а's) takes г
++        let later = t0 + REUSE_AFTER;
++        assert_eq!(typer.type_char(&mut keymap, 'г', later), Outcome::Typed);
++        assert_eq!(keymap.binds.last(), Some(&(100, keysym_of('г'))));
++        assert_eq!(typer.bound(), vec![100, 101, 102]);
++    }
++
++    #[test]
++    fn a_layout_change_reads_the_spare_keycodes_again() {
++        let t0 = Instant::now();
++        let mut keymap = Fake::with([100, 101]);
++        let mut typer = UnicodeTyper::new(t0);
++        typer.type_char(&mut keymap, 'а', t0);
++        assert_eq!(keymap.scans, 1);
++        // 100 became a real key: never overwritten again
++        keymap.spare = vec![Slot::empty(101)];
++        keymap.changed = true;
++        typer.type_char(&mut keymap, 'б', t0 + REUSE_AFTER);
++        assert_eq!(keymap.scans, 2);
++        // the rescan was told what this session had bound
++        assert_eq!(keymap.ours, vec![(100, keysym_of('а'))]);
++        assert_eq!(keymap.binds.last(), Some(&(101, keysym_of('б'))));
++        assert_eq!(typer.spare_count(), Some(1));
++    }
++
++    #[test]
++    fn untypable_characters_are_dropped() {
++        let t0 = Instant::now();
++        let mut keymap = Fake::with([200]);
++        let mut typer = UnicodeTyper::new(t0);
++        for c in ['\u{0}', '\u{7}', '\n', '\u{7f}', '\u{85}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}'] {
++            assert_eq!(typer.type_char(&mut keymap, c, t0), Outcome::Dropped, "{c:?}");
++        }
++        assert!(keymap.taps.is_empty());
++        for c in ['é', '😀', '\u{200D}', '\u{206A}', 'ж'] {
++            assert!(typable(c), "{c:?}");
++        }
++    }
++
++    #[test]
++    fn keysyms() {
++        assert_eq!(keysym_of('a'), 0x61);
++        assert_eq!(keysym_of('é'), 0xe9);
++        assert_eq!(keysym_of('\u{a0}'), 0xa0);
++        assert_eq!(keysym_of('€'), 0x0100_20ac);
++        assert_eq!(keysym_of('ж'), 0x0100_0436);
++        assert_eq!(keysym_of('😀'), 0x0101_f600);
++    }
++
++    #[test]
++    fn spare_keycodes_and_leftovers() {
++        // keycodes 8 to 12, three keysyms each
++        let keysyms = [
++            0, 0, 0, // 8: empty
++            0x61, 0x41, 0, // 9: a real key
++            0x0100_0436, 0x0100_0436, 0, // 10: left by a crashed session
++            0x0100_20ac, 0x0100_20ac, 0x61, // 11: a real key that looks alike
++            0xe9, 0xe9, 0, // 12: Latin-1, a real key
++        ];
++        let spare = spare_from_mapping(8, 3, &keysyms, &[]);
++        assert_eq!(
++            spare,
++            vec![
++                Slot::empty(8),
++                Slot {
++                    keycode: 10,
++                    keysym: Some(0x0100_0436),
++                    used: None
++                },
++            ]
++        );
++        // a Latin-1 keysym this session bound is still its own
++        let spare = spare_from_mapping(8, 3, &keysyms, &[(12, 0xe9)]);
++        assert_eq!(spare.last().map(|s| (s.keycode, s.keysym)), Some((12, Some(0xe9))));
++        assert!(spare_from_mapping(8, 0, &[], &[]).is_empty());
++    }
++}
 diff --git a/kynput/src/linux/utils/xtest_utils.rs b/kynput/src/linux/utils/xtest_utils.rs
 new file mode 100644
-index 0000000..3aa1992
+index 0000000..475b3c1
 --- /dev/null
 +++ b/kynput/src/linux/utils/xtest_utils.rs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,189 @@
 +// Project Kyber: xtest_utils.rs
 +// Copyright © 2022-2026 Kyber SAS
 +// SPDX-License-Identifier: LicenseRef-Kyber-Commercial OR AGPL-3.0-or-later
@@ -372,11 +1023,14 @@ index 0000000..3aa1992
 +//! Input through the X server's XTEST extension, for hosts without `/dev/uinput`
 +//! (a container, or a kernel built without it). The pointer position already goes
 +//! this way (`host_mouse_position.rs`); this carries keys, buttons, the wheel and
-+//! relative moves too, and characters the keymap lacks (`unicode`).
++//! relative moves too, and the keymap changes Unicode input needs (`Keymap`).
 +
-+use log::info;
++use std::cell::RefCell;
++use std::collections::VecDeque;
++
 +use xcb::Xid;
 +
++use crate::linux::utils::unicode_input::{Keymap, Slot, spare_from_mapping};
 +use crate::{Error, Result};
 +
 +// X11 core event codes, as XTEST's FakeInput takes them.
@@ -390,18 +1044,17 @@ index 0000000..3aa1992
 +/// keycodes (XKB rules `evdev`, Xorg's default).
 +const EVDEV_TO_X11: u16 = 8;
 +
-+/// How many empty keycodes characters outside the keymap are bound to, in turn. A
-+/// keycode is bound again only that many characters later, well after the
-+/// application has read its keymap for the event it carried.
-+const UNICODE_KEYCODES: usize = 8;
-+
 +pub(crate) struct XtestSink {
 +    conn: xcb::Connection,
-+    /// Keycodes the keymap leaves empty, found at the first character (None: not yet).
-+    spare: Option<Vec<u8>>,
-+    next: usize,
-+    /// Spare keycodes bound by `unicode`, emptied again on drop.
-+    bound: Vec<u8>,
++    mapping: RefCell<Mapping>,
++}
++
++/// MappingNotify events: every client gets them, so they are read (and not left
++/// to pile up) on every request; one that `bind` did not cause is a layout change.
++#[derive(Default)]
++struct Mapping {
++    own: VecDeque<u8>,
++    changed: bool,
 +}
 +
 +impl XtestSink {
@@ -417,10 +1070,34 @@ index 0000000..3aa1992
 +
 +        Ok(Self {
 +            conn,
-+            spare: None,
-+            next: 0,
-+            bound: Vec::new(),
++            mapping: RefCell::default(),
 +        })
++    }
++
++    fn poll(&self) -> Result<()> {
++        let mut mapping = self.mapping.borrow_mut();
++        while let Some(event) = self.conn.poll_for_event()? {
++            if let xcb::Event::X(xcb::x::Event::MappingNotify(event)) = event {
++                let ours = event.request() == xcb::x::Mapping::Keyboard
++                    && event.count() == 1
++                    && mapping.own.front() == Some(&event.first_keycode());
++                if ours {
++                    mapping.own.pop_front();
++                } else if event.request() != xcb::x::Mapping::Pointer {
++                    mapping.changed = true;
++                    mapping.own.clear();
++                }
++            }
++        }
++
++        Ok(())
++    }
++
++    /// Returns once the server has handled every request sent so far.
++    fn sync(&self) -> Result<()> {
++        let cookie = self.conn.send_request(&xcb::x::GetInputFocus {});
++        self.conn.wait_for_reply(cookie)?;
++        self.poll()
 +    }
 +
 +    fn fake(&self, r#type: u8, detail: u8, x: i16, y: i16) -> Result<()> {
@@ -436,7 +1113,7 @@ index 0000000..3aa1992
 +
 +        self.conn.flush()?;
 +
-+        Ok(())
++        self.poll()
 +    }
 +
 +    /// `keycode` is the kernel's. Those above 247 have no X11 keycode.
@@ -472,41 +1149,10 @@ index 0000000..3aa1992
 +        // detail 1: the coordinates are relative to the pointer.
 +        self.fake(MOTION_NOTIFY, 1, dx, dy)
 +    }
++}
 +
-+    /// Types one character, whether the keymap has it or not, as `xdotool type`
-+    /// does: its keysym is bound to an empty keycode (`ChangeKeyboardMapping`),
-+    /// which is pressed and released. Applications reread the keymap on the
-+    /// MappingNotify that comes before the key.
-+    pub(crate) fn unicode(&mut self, character: char) -> Result<()> {
-+        if self.spare.is_none() {
-+            self.spare = Some(self.find_spare()?);
-+        }
-+        let spare = self.spare.as_deref().unwrap_or_default();
-+        if spare.is_empty() {
-+            return Err(Error::NotFound);
-+        }
-+
-+        let keycode = spare[self.next % spare.len()];
-+        self.next = self.next.wrapping_add(1);
-+
-+        let keysym = keysym_of(character);
-+        let cookie = self.conn.send_request_checked(&xcb::x::ChangeKeyboardMapping {
-+            keycode_count: 1,
-+            first_keycode: keycode,
-+            keysyms_per_keycode: 2,
-+            keysyms: &[keysym, keysym],
-+        });
-+        self.conn.check_request(cookie).map_err(xcb::Error::from)?;
-+        if !self.bound.contains(&keycode) {
-+            self.bound.push(keycode);
-+        }
-+
-+        self.fake(KEY_PRESS, keycode, 0, 0)?;
-+        self.fake(KEY_RELEASE, keycode, 0, 0)
-+    }
-+
-+    /// The highest keycodes with no keysym at all, at most `UNICODE_KEYCODES`.
-+    fn find_spare(&self) -> Result<Vec<u8>> {
++impl Keymap for XtestSink {
++    fn spare(&mut self, ours: &[(u8, u32)]) -> Result<Vec<Slot>> {
 +        let setup = self.conn.get_setup();
 +        let (min, max) = (setup.min_keycode(), setup.max_keycode());
 +        let cookie = self.conn.send_request(&xcb::x::GetKeyboardMapping {
@@ -514,46 +1160,80 @@ index 0000000..3aa1992
 +            count: max - min + 1,
 +        });
 +        let reply = self.conn.wait_for_reply(cookie)?;
-+        let per_keycode = usize::from(reply.keysyms_per_keycode());
-+        if per_keycode == 0 {
-+            return Ok(Vec::new());
-+        }
-+
-+        let spare: Vec<u8> = reply
-+            .keysyms()
-+            .chunks(per_keycode)
-+            .zip(min..=max)
-+            .filter(|(keysyms, _)| keysyms.iter().all(|&keysym| keysym == 0))
-+            .map(|(_, keycode)| keycode)
-+            .rev()
-+            .take(UNICODE_KEYCODES)
-+            .collect();
-+        info!("Unicode input: {} spare keycodes", spare.len());
++        let spare = spare_from_mapping(min, usize::from(reply.keysyms_per_keycode()), reply.keysyms(), ours);
++        log::info!("Unicode input: {} spare keycodes", spare.len());
 +
 +        Ok(spare)
 +    }
-+}
 +
-+impl Drop for XtestSink {
-+    fn drop(&mut self) {
-+        for &keycode in &self.bound {
-+            self.conn.send_request(&xcb::x::ChangeKeyboardMapping {
-+                keycode_count: 1,
-+                first_keycode: keycode,
-+                keysyms_per_keycode: 2,
-+                keysyms: &[0, 0],
-+            });
-+        }
-+        let _ = self.conn.flush();
++    fn changed(&mut self) -> bool {
++        let _ = self.poll();
++        std::mem::take(&mut self.mapping.borrow_mut().changed)
++    }
++
++    fn bind(&mut self, keycode: u8, keysym: u32) -> Result<()> {
++        let cookie = self.conn.send_request_checked(&xcb::x::ChangeKeyboardMapping {
++            keycode_count: 1,
++            first_keycode: keycode,
++            keysyms_per_keycode: 2,
++            keysyms: &[keysym, keysym],
++        });
++        self.mapping.borrow_mut().own.push_back(keycode);
++        self.conn.check_request(cookie).map_err(xcb::Error::from)?;
++
++        Ok(())
++    }
++
++    fn tap(&mut self, keycode: u8) -> Result<()> {
++        self.fake(KEY_PRESS, keycode, 0, 0)?;
++        self.fake(KEY_RELEASE, keycode, 0, 0)?;
++        self.sync()
 +    }
 +}
+diff --git a/kynput/src/service_config.rs b/kynput/src/service_config.rs
+index 27d84c1..6be6e5b 100644
+--- a/kynput/src/service_config.rs
++++ b/kynput/src/service_config.rs
+@@ -27,4 +27,6 @@ pub struct ServiceConfig {
+     pub clipboard_allow_copy: bool,
+     pub clipboard_allow_paste: bool,
+     pub keyboard_key_repeat: bool,
++    /// Whether characters outside the keymap (`Payload::Unicode`) are typed.
++    pub unicode_input: bool,
+ }
+diff --git a/kynputservice/src/config.rs b/kynputservice/src/config.rs
+index 4a5b9bf..9c33d5e 100644
+--- a/kynputservice/src/config.rs
++++ b/kynputservice/src/config.rs
+@@ -45,6 +45,7 @@ pub struct Config {
+     clipboard_allow_copy: Option<bool>,
+     clipboard_allow_paste: Option<bool>,
+     keyboard_key_repeat: Option<bool>,
++    unicode_input: Option<bool>,
+ }
+ 
+ impl Config {
+@@ -63,6 +64,11 @@ impl Config {
+     pub(crate) fn keyboard_key_repeat(&self) -> bool {
+         self.keyboard_key_repeat.unwrap_or(true)
+     }
 +
-+/// Latin-1 characters have their code point as keysym; every other one is
-+/// 0x01000000 plus its code point (X11 protocol, appendix A).
-+fn keysym_of(character: char) -> u32 {
-+    match u32::from(character) {
-+        cp @ (0x20..=0x7e | 0xa0..=0xff) => cp,
-+        cp => 0x0100_0000 + cp,
++    /// Characters outside the keymap typed through an X keymap change (Linux).
++    pub(crate) fn unicode_input(&self) -> bool {
++        self.unicode_input.unwrap_or(true)
 +    }
-+}
-+
+ }
+ 
+ /// Reads the config file and returns its raw table, plus the path it came
+diff --git a/kynputservice/src/lib.rs b/kynputservice/src/lib.rs
+index 1b7ac4e..87bbcf9 100644
+--- a/kynputservice/src/lib.rs
++++ b/kynputservice/src/lib.rs
+@@ -72,6 +72,7 @@ impl Service {
+                 service_config.clipboard && config.clipboard_allow_copy(),
+                 service_config.clipboard && config.clipboard_allow_paste(),
+                 config.keyboard_key_repeat(),
++                config.unicode_input(),
+             ),
+         );
+ 
