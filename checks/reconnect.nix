@@ -182,7 +182,8 @@ let
           result(f"{label}: no AddrInUse", addr_in_use == 0, f"{addr_in_use} lines" if addr_in_use else "")
           result(f"{label}: a first video frame", frame is not None, f"{frame:.1f} s after opening" if frame is not None else "none in 90 s")
           if frame is None:
-              print(f"MISSED cycle {cycle}: 'Logging in' in the log: {'Logging in' in log}, 'Session started' in the log: {'Session started' in log}")
+              print(f"MISSED cycle {cycle}: 'Logging in' in the log: {'Logging in' in log}, 'Session started' in the log: {'Session started' in log}, "
+                    f"config packets sent (video and audio): {log.count('Send config packet')}")
               print(f"KYBER log, cycle {cycle} (kycontroller and errors)\n" + "\n".join(l for l in log.splitlines() if "kycontroller" in l or "ERROR" in l)[-6000:])
               print(f"PROBE samples, cycle {cycle}\n" + client.execute("grep -a '^{' /tmp/probe.err | tail -n 3 | cut -c1-300")[1])
               print(f"BROWSER events, cycle {cycle}\n" + "\n".join(events[-30:]))

@@ -294,6 +294,13 @@ let
       check("kycontroller ended that session (the seat is free)", "Session stopped" in mux_log,
             "\n".join(l for l in mux_log.splitlines() if "kycontroller" in l)[-800:])
       check("UDP 8443 stays bound by kycontroller after the session ends", "kycontroller" in streaming.succeed("ss -Hlunp | grep ':8443 ' || true"))
+      # A second QUIC-only session reuses the endpoint: stock Kyber stops it at each session's end and
+      # starts it again, so a revert of kyctl-port-release.patch fails here.
+      streaming.succeed("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 2 mux >/tmp/mux2.json 2>/tmp/mux2.err")
+      mux_log = streaming.succeed(f"journalctl -u windbreak-desktop.service --since '{mux_mark}' --no-pager -o cat")
+      check("a second QUIC-only session reuses the data-plane endpoint (started once, never stopped)",
+            mux_log.count("Starting common Kymux server") == 1 and "Stopping shared Kymux infrastructure" not in mux_log,
+            f"started {mux_log.count('Starting common Kymux server')} times, stopped {mux_log.count('Stopping shared Kymux infrastructure')} times")
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
       streaming.wait_until_succeeds("grep -q start_session /tmp/probe.err", timeout=timedelta(seconds=30))
       streaming.wait_until_succeeds("ss -Hltn | grep -q ':8444 '")
