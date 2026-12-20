@@ -5,8 +5,8 @@
 #   - logout: A logs out with its own cookie: A's connection closes within 2 s and A is given no
 #     further video chunks on it;
 #   - takeover: page B, the same user in a second window, opens the web client and takes the seat
-#     (kyctl-seat-takeover.patch): A's connection closes before B plays, A is given no further
-#     chunks, and B keeps playing.
+#     (kyctl-seat-takeover.patch): A's connection closes at B's sign-in (between 10 s before and 2 s
+#     after B's own connection), A is given no further chunks, and B keeps playing.
 # Any miss fails the build.
 { self, pkgs }:
 
@@ -75,41 +75,47 @@ let
           return [s for s in out[scenario]["samples"] if s["page"] == "A"]
 
 
-      def stale_check(scenario, limit_ms, before_ms=None):
-          """A's connection that was open at the scenario's moment closes; no chunk comes after."""
-          at = out[scenario]["at"]
+      def stale_check(scenario, trigger, limit_ms):
+          """A's connection that was open before `trigger` (page ms) closes within limit_ms of it, and
+          gets no chunk from 0.5 s after its close until A opens a connection of its own again."""
           samples = a_samples(scenario)
-          before = [s for s in samples if s["now"] <= at]
+          before = [s for s in samples if s["now"] <= trigger]
           active = before[-1]["wt"]["created"] if before else 0
           closed = [c for s in samples for c in s["wt"]["closed"] if c["n"] == active]
           closed_at = closed[0]["at"] if closed else None
-          detail = f"connection {active} closed {closed_at - at} ms after the trigger" if closed_at else f"connection {active} never closed"
-          if closed_at and closed[0]["error"]:
-              detail += f" ({closed[0]['error']})"
-          ok = closed_at is not None and closed_at - at <= limit_ms and (before_ms is None or closed_at <= before_ms)
-          result(f"{scenario}: page A's WebTransport connection closes", ok, detail)
           if closed_at is None:
+              result(f"{scenario}: page A's WebTransport connection closes", False, f"connection {active} never closed")
               return
-          # Chunks A was given from 1 s after the close until the end of the watch (or a new connection of its own).
-          window = [s for s in samples if s["now"] >= closed_at + 1000 and s["wt"]["created"] == active]
+          delay = closed_at - trigger
+          detail = f"connection {active} closed {delay} ms after the trigger" + (f" ({closed[0]['error']})" if closed[0]["error"] else "")
+          result(f"{scenario}: page A's WebTransport connection closes within {limit_ms} ms", 0 <= delay <= limit_ms, detail)
+          created_at = samples[-1]["wt"]["createdAt"]
+          until = created_at[active] if len(created_at) > active else samples[-1]["now"]
+          window = [s for s in samples if closed_at + 500 <= s["now"] <= until]
           if len(window) < 2:
               result(f"{scenario}: page A is given no video after its connection closed", False, "too few samples to tell")
               return
           first, last = window[0]["dec"]["decode"], window[-1]["dec"]["decode"]
           result(f"{scenario}: page A is given no video after its connection closed", first == last,
-                 f"chunks {first} -> {last} over {(window[-1]['now'] - window[0]['now']) / 1000:.1f} s; A opened {samples[-1]['wt']['created']} connections in all")
+                 f"chunks {first} -> {last} over {(window[-1]['now'] - window[0]['now']) / 1000:.1f} s"
+                 + (f", until A opened connection {active + 1}" if len(created_at) > active else ", until the end of the watch"))
 
 
       result("logout: A streamed", out["logout"]["streaming"])
       if out["logout"]["streaming"]:
           result("logout: the page's POST /session/logout answers 200", out["logout"].get("status") == 200, str(out["logout"].get("status")))
-          stale_check("logout", 2000)
+          stale_check("logout", out["logout"]["at"], 2000)
       result("takeover: A streamed", out["takeover"]["streaming"])
       if out["takeover"]["streaming"]:
           b = [s for s in out["takeover"]["samples"] if s["page"] == "B"]
           b_plays = [s for s in b if s["dec"] and s["dec"]["output"] > 0]
           result("takeover: B plays", bool(b_plays), f"first frame {(b_plays[0]['now'] - out['takeover']['at']) / 1000:.1f} s after B opened" if b_plays else "never")
-          stale_check("takeover", 30000, b_plays[0]["now"] if b_plays else None)
+          # The takeover happens at B's sign-in, a few seconds before B opens its own connection: A's must
+          # close between 10 s before and 2 s after B's.
+          b_connected = next((s["wt"]["createdAt"][0] for s in b if s["wt"] and s["wt"]["createdAt"]), None)
+          result("takeover: B opens a WebTransport connection", b_connected is not None)
+          if b_connected is not None:
+              stale_check("takeover", b_connected - 10000, 12000)
           tail = [s for s in b if s["now"] >= b[-1]["now"] - 10000]
           result("takeover: B keeps getting video", len(tail) >= 2 and tail[-1]["dec"]["decode"] > tail[0]["dec"]["decode"],
                  f"chunks {tail[0]['dec']['decode']} -> {tail[-1]['dec']['decode']}" if len(tail) >= 2 else "no samples")

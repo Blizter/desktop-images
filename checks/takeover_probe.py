@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from browser_probe import Cdp  # noqa: E402
 
 OBSERVER = """
-window.__probeWT = {created: 0, closed: []};
+window.__probeWT = {created: 0, createdAt: [], closed: []};
 if (window.WebTransport) {
   const Real = window.WebTransport;
   window.WebTransport = class extends Real {
@@ -33,6 +33,7 @@ if (window.WebTransport) {
       super(...args);
       const r = window.__probeWT;
       const n = ++r.created;
+      r.createdAt.push(Date.now());
       const done = e => r.closed.push({n, at: Date.now(), error: e ? String(e) : null});
       this.closed.then(() => done(null), done);
     }
@@ -131,10 +132,12 @@ def main():
     out["logout"] = {"streaming": open_stream(a, url, samples, "A"), "samples": samples}
     if out["logout"]["streaming"]:
         wait(a, lambda s: False, 3, samples, "A")
+        # The page's clock when it sends the request: the trigger.
         answer = a.call("Runtime.evaluate", awaitPromise=True, returnByValue=True,
-                        expression="fetch('/session/logout', {method: 'POST', credentials: 'same-origin'}).then(r => r.status)")
-        out["logout"]["status"] = answer.get("result", {}).get("result", {}).get("value")
-        out["logout"]["at"] = int(time.time() * 1000)
+                        expression="(() => { const at = Date.now(); return fetch('/session/logout', {method: 'POST', credentials: 'same-origin'}).then(r => JSON.stringify({at, status: r.status})); })()")
+        sent = json.loads(answer.get("result", {}).get("result", {}).get("value") or "{}")
+        out["logout"]["status"] = sent.get("status")
+        out["logout"]["at"] = sent.get("at")
         log("A: logged out", out["logout"]["status"])
         wait(a, lambda s: bool(s["wt"]["closed"]), 15, samples, "A")
         wait(a, lambda s: False, 8, samples, "A")
