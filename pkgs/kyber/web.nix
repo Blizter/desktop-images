@@ -10,7 +10,7 @@
   pnpmConfigHook,
   pnpm_10,
   nodejs,
-  nodejs-slim_latest,
+  nodejs-slim_26,
   src,
   webSrc,
   sources,
@@ -69,12 +69,12 @@ stdenv.mkDerivation (finalAttrs: {
   '';
 
   # package.json's test script (node --test, offline): the portal handoff parser and the soft
-  # keyboard's map and diff (kyber-web-soft-keyboard.patch). The newest Node: upstream's handoff
-  # tests use Uint8Array.toBase64 (Node 25 and later); the build itself keeps nodejs.
+  # keyboard's map and diff (kyber-web-soft-keyboard.patch). Node 26: upstream's handoff tests use
+  # Uint8Array.toBase64 (Node 25 and later); the build itself keeps nodejs. work/Dockerfile runs no tests.
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    ${nodejs-slim_latest}/bin/node --test "test/**/*.test.js"
+    ${nodejs-slim_26}/bin/node --test "test/**/*.test.js"
     runHook postCheck
   '';
 

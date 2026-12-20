@@ -1,16 +1,3 @@
-diff --git a/html/index.html b/html/index.html
-index e24a246..748e4ac 100644
---- a/html/index.html
-+++ b/html/index.html
-@@ -1,6 +1,8 @@
- <!DOCTYPE HTML>
- <html>
-     <head>
-+        <!-- The soft keyboard shrinks only the visual viewport: the canvas and the desktop keep their size. -->
-+        <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
-         <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
-         <script type="module" src="./bundle.js"></script>
-         <link rel="stylesheet" href="./ui.css">
 diff --git a/html/script.js b/html/script.js
 index 72b2af6..3704222 100644
 --- a/html/script.js
@@ -57,10 +44,10 @@ index 72b2af6..3704222 100644
              const reason = event.reason();
 diff --git a/html/softkbd.js b/html/softkbd.js
 new file mode 100644
-index 0000000..7290852
+index 0000000..5422357
 --- /dev/null
 +++ b/html/softkbd.js
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,408 @@
 +// softkbd.js: a soft keyboard for touch devices (Android's Gboard first).
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -72,13 +59,19 @@ index 0000000..7290852
 +// Shown on touch devices (pointer: coarse); the URL parameter touch_keyboard=on
 +// or off overrides that. Never logs typed text, only counts.
 +//
-+// The page uses interactive-widget=resizes-visual: the keyboard shrinks only
-+// the visual viewport, so neither the canvas nor the desktop is resized. The
-+// canvas is panned up (CSS translate) so the last tap stays above the keyboard.
++// While it is shown, the page has a viewport with interactive-widget=resizes-visual:
++// the keyboard shrinks only the visual viewport, so neither the canvas nor the
++// desktop is resized. The canvas is panned up (CSS translate) so the last tap
++// stays above the keyboard. Where it is not shown, the page is left as it was.
 +
 +import { EMPTY, HEAD, Modifiers, TAIL, TextTracker, caretMove, isBlockedInputType, modifierCodes, needsReset, press } from "./softkbd_core.js";
 +
 +const IDLE_RESET_MS = 1000;
++// Kyber's input queue to the network holds 64 packets and refuses more until
++// its sender has run: packets go in chunks, with the event loop in between.
++const SEND_CHUNK = 32;
++// A queue still full after this many tries in a row: only key releases are kept.
++const FULL_TRIES = 200;
 +const KEYBOARD_MIN_HEIGHT = 100;
 +const PAN_MARGIN = 24;
 +
@@ -109,7 +102,18 @@ index 0000000..7290852
 +        return;
 +    }
 +    if (!softKeyboardWanted()) return;
++    setViewport();
 +    kb = createKeyboard(getClient);
++}
++
++// Set once, for the page's life: a reconnect detaches and attaches again, and
++// the layout should not jump in between.
++function setViewport() {
++    if (document.querySelector("meta[name=viewport]")) return;
++    const meta = document.createElement("meta");
++    meta.name = "viewport";
++    meta.content = "width=device-width, initial-scale=1, interactive-widget=resizes-visual";
++    document.head.appendChild(meta);
 +}
 +
 +// Called when the canvas goes (streaming stopped, client stopped).
@@ -149,6 +153,8 @@ index 0000000..7290852
 +        dropped: 0,
 +        failed: 0,
 +        refused: 0,
++        outbox: [],
++        pumping: false,
 +        listeners: [],
 +    };
 +
@@ -188,22 +194,44 @@ index 0000000..7290852
 +        state.toastTimer = setTimeout(() => toast.classList.remove("show"), 2000);
 +    }
 +
++    // In order, through a queue of our own; see SEND_CHUNK.
 +    function send(ops) {
-+        const client = state.getClient();
-+        let failed = 0;
-+        for (const op of ops) {
-+            try {
-+                if (!client) throw new Error("no client");
-+                if ("unicode" in op) client.send_unicode(op.unicode);
-+                else client.send_key(op.key, op.down);
-+            } catch {
-+                failed++;
++        state.outbox.push(...ops);
++        if (!state.pumping) pump();
++    }
++
++    async function pump() {
++        state.pumping = true;
++        let full = 0;
++        while (state.outbox.length) {
++            let sent = 0;
++            while (state.outbox.length && sent < SEND_CHUNK) {
++                const op = state.outbox[0];
++                try {
++                    const client = state.getClient();
++                    if (!client) throw new Error("no client");
++                    if ("unicode" in op) client.send_unicode(op.unicode);
++                    else client.send_key(op.key, op.down);
++                } catch (error) {
++                    if (/queue is full/.test(String(error))) break;
++                    state.failed++;
++                    console.info(`softkbd: ${state.failed} key events failed to send`);
++                }
++                state.outbox.shift();
++                sent++;
++                full = 0;
 +            }
++            if (!state.outbox.length) break;
++            if (sent === 0 && ++full >= FULL_TRIES) {
++                const before = state.outbox.length;
++                state.outbox = state.outbox.filter(op => op.down === false);
++                state.failed += before - state.outbox.length;
++                console.info(`softkbd: ${state.failed} key events failed to send`);
++                full = 0;
++            }
++            await new Promise(resolve => setTimeout(resolve, sent ? 0 : 10));
 +        }
-+        if (failed) {
-+            state.failed += failed;
-+            console.info(`softkbd: ${state.failed} key events failed to send`);
-+        }
++        state.pumping = false;
 +    }
 +
 +    function resetField() {
@@ -314,9 +342,12 @@ index 0000000..7290852
 +    // Composition keys (keyCode 229, "Unidentified") never reach Kyber's own key
 +    // listener. Real keys (a hardware keyboard, or the IME's Enter with a code)
 +    // go on to it: it sends them and cancels them, so the field does not change.
++    // Except a held key's repeats, which Kyber skips without cancelling (the X
++    // server repeats the key itself): cancelled here, or the field would type them too.
 +    for (const type of ["keydown", "keyup"]) {
 +        on(input, type, event => {
 +            if (event.isComposing || event.keyCode === 229 || event.key === "Unidentified") event.stopPropagation();
++            else if (event.repeat) event.preventDefault();
 +        }, true);
 +    }
 +    on(input, "focus", () => {
@@ -427,10 +458,10 @@ index 0000000..7290852
 +}
 diff --git a/html/softkbd_core.js b/html/softkbd_core.js
 new file mode 100644
-index 0000000..b288cb2
+index 0000000..686bca4
 --- /dev/null
 +++ b/html/softkbd_core.js
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,251 @@
 +// softkbd_core.js: what the soft keyboard sends, from what the text field holds.
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -529,35 +560,70 @@ index 0000000..b288cb2
 +
 +// How to type one character of the field. n: the desktop characters it leaves
 +// (what a later Backspace of it must delete); 0 for a shortcut or a drop.
++// usedModifiers: the latched modifiers are spent (the caller consumes them).
 +export function planChar(ch, active = []) {
 +    if (ch === ZWSP) return { ops: [], n: 0, dropped: 0, usedModifiers: false };
 +    const shortcut = active.some(name => name !== "Shift");
++    const shift = active.includes("Shift");
 +    const ops = [];
 +    let n = 0;
 +    let dropped = 0;
 +    let usedModifiers = false;
 +    for (const c of fold(ch)) {
-+        const key = keyFor(c);
++        let key = keyFor(c);
 +        if (key) {
 +            // Autocapitalisation must not turn Ctrl+C into Ctrl+Shift+C.
 +            const isLetter = /^[A-Za-z]$/.test(c);
-+            const shift = shortcut && isLetter ? false : key.shift;
-+            ops.push(...withModifiers(key.code, active, shift));
++            ops.push(...withModifiers(key.code, active, shortcut && isLetter ? false : key.shift));
 +            usedModifiers ||= active.length > 0;
 +            n += 1;
-+        } else if (isTypeable(c)) {
-+            ops.push({ unicode: c.codePointAt(0) });
-+            n += 1;
-+        } else {
++        } else if (!isTypeable(c)) {
 +            dropped += 1;
++        } else if (shortcut) {
++            // No shortcut is made with a character outside the layout: drop it,
++            // and the latches with it, rather than type it bare.
++            dropped += 1;
++            usedModifiers = true;
++        } else {
++            let typed = c;
++            if (shift) {
++                const upper = c.toUpperCase();
++                if (Array.from(upper).length === 1) typed = upper;
++                usedModifiers = true;
++            }
++            key = keyFor(typed);
++            ops.push(key ? withModifiers(key.code, [], key.shift) : { unicode: typed.codePointAt(0) });
++            n += 1;
 +        }
 +    }
-+    return { ops, n: shortcut ? 0 : n, dropped, usedModifiers };
++    return { ops: ops.flat(), n: shortcut ? 0 : n, dropped, usedModifiers };
 +}
 +
-+function isTypeable(c) {
++// Not typed: control characters, lone surrogates, and the bidirectional
++// embedding, override and isolate controls (text that reads in another order
++// than it is). The server drops them too.
++export function isTypeable(c) {
 +    const cp = c.codePointAt(0);
-+    return cp >= 0x20 && !(cp >= 0x7F && cp <= 0x9F) && !(cp >= 0xD800 && cp <= 0xDFFF);
++    return cp >= 0x20 && !(cp >= 0x7F && cp <= 0x9F) && !(cp >= 0xD800 && cp <= 0xDFFF)
++        && !(cp >= 0x202A && cp <= 0x202E) && !(cp >= 0x2066 && cp <= 0x2069);
++}
++
++const segmenter = typeof Intl !== "undefined" && Intl.Segmenter
++    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
++    : null;
++
++// The grapheme clusters of a list of code points, as [start, end) index pairs
++// (one per code point where Intl.Segmenter is missing).
++export function clusters(points) {
++    if (!segmenter) return points.map((_, i) => [i, i + 1]);
++    const result = [];
++    let at = 0;
++    for (const { segment } of segmenter.segment(points.join(""))) {
++        const size = Array.from(segment).length;
++        result.push([at, at + size]);
++        at += size;
++    }
++    return result;
 +}
 +
 +// The field's value with the tail taken out, wherever the caret put it.
@@ -583,14 +649,34 @@ index 0000000..b288cb2
 +        const old = this.shadow;
 +        let p = 0;
 +        while (p < old.length && p < next.length && old[p].ch === next[p]) p++;
-+        if (next.length - p > INSERT_CAP) {
++        // Change whole grapheme clusters: back to the start of the one p is in.
++        const oldClusters = clusters(old.map(entry => entry.ch));
++        const split = oldClusters.find(([start, end]) => start < p && p < end);
++        if (split) p = split[0];
++        // The cap counts what would be typed: "…" is three characters.
++        const added = next.slice(p).reduce((sum, ch) => sum + Array.from(fold(ch)).length, 0);
++        if (added > INSERT_CAP) {
 +            return { ops: [], dropped: 0, refused: true };
 +        }
 +
-+        const ops = [];
-+        for (let i = p; i < old.length; i++) {
-+            for (let k = 0; k < old[i].n; k++) ops.push(...press("Backspace"));
++        // One Backspace per cluster that left something on the desktop, as
++        // desktop applications delete a cluster (an emoji with its joiners,
++        // a letter with its accent); a single folded character, its n.
++        let backspaces = 0;
++        for (const [start, end] of oldClusters) {
++            if (end <= p) continue;
++            const sent = old.slice(start, end).reduce((sum, entry) => sum + entry.n, 0);
++            backspaces += end - start === 1 ? sent : Math.min(sent, 1);
 +        }
++        const active = modifiers ? modifiers.active() : [];
++        if (backspaces > 0 && p === next.length && active.some(name => name !== "Shift")) {
++            // Ctrl (or Alt) latched and a Backspace: the desktop's word delete.
++            modifiers.consume();
++            this.shadow = old.slice(0, p);
++            return { ops: withModifiers("Backspace", active), dropped: 0, refused: false };
++        }
++        const ops = [];
++        for (let k = 0; k < backspaces; k++) ops.push(...press("Backspace"));
 +        const shadow = old.slice(0, p);
 +        let dropped = 0;
 +        for (let i = p; i < next.length; i++) {
@@ -878,10 +964,10 @@ index 9d18ff4..dfe5040 100644
      console_log::init_with_level(log::Level::Info).unwrap();
 diff --git a/test/softkbd.test.js b/test/softkbd.test.js
 new file mode 100644
-index 0000000..033ba34
+index 0000000..3ca3c46
 --- /dev/null
 +++ b/test/softkbd.test.js
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,326 @@
 +// softkbd.test.js: the soft keyboard's map and diff (html/softkbd_map.js, html/softkbd_core.js).
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
@@ -890,7 +976,8 @@ index 0000000..033ba34
 +
 +import { FOLD, fold, keyFor } from "../html/softkbd_map.js";
 +import {
-+    EMPTY, HEAD, INSERT_CAP, Modifiers, TAIL, TextTracker, caretMove, isBlockedInputType, needsReset, planChar,
++    EMPTY, HEAD, INSERT_CAP, Modifiers, TAIL, TextTracker, caretMove, clusters, isBlockedInputType, isTypeable, needsReset,
++    planChar,
 +} from "../html/softkbd_core.js";
 +
 +// The field's value with the user's text between the sentinels.
@@ -1128,4 +1215,82 @@ index 0000000..033ba34
 +    // the tail is no longer whole: only its last occurrence is stripped, so
 +    // what is left reads as one sentinel plus x
 +    assert.equal(replay(ops), "x");
++});
++
++test("sticky Ctrl with a character outside the layout: dropped, and the latch spent", () => {
++    const modifiers = new Modifiers();
++    const tracker = new TextTracker();
++    modifiers.tap("Control");
++    const { ops, dropped } = tracker.update(field("é"), modifiers);
++    assert.equal(dropped, 1);
++    assert.deepEqual(ops, []);
++    assert.deepEqual(modifiers.active(), []);
++    // nothing reached the desktop, so deleting it sends nothing
++    assert.deepEqual(keys(tracker.update(field(""), modifiers).ops), []);
++});
++
++test("sticky Shift with a character outside the layout: upper case, and the latch spent", () => {
++    const modifiers = new Modifiers();
++    const tracker = new TextTracker();
++    modifiers.tap("Shift");
++    assert.deepEqual(tracker.update(field("é"), modifiers).ops, [{ unicode: 0xC9 }]);
++    assert.deepEqual(modifiers.active(), []);
++    assert.deepEqual(keys(tracker.update(field(""), modifiers).ops), ["Backspace"]);
++    // ß upper-cases to two letters: typed as it is
++    modifiers.tap("Shift");
++    assert.deepEqual(planChar("ß", modifiers.active()).ops, [{ unicode: 0xDF }]);
++});
++
++test("sticky Ctrl then Backspace is the desktop's word delete", () => {
++    const modifiers = new Modifiers();
++    const tracker = new TextTracker();
++    tracker.update(field("one two"), modifiers);
++    modifiers.tap("Control");
++    const { ops } = tracker.update(field("one tw"), modifiers);
++    assert.deepEqual(ops.map(op => `${op.key}${op.down ? "+" : "-"}`),
++        ["ControlLeft+", "Backspace+", "Backspace-", "ControlLeft-"]);
++    assert.deepEqual(modifiers.active(), []);
++});
++
++test("one Backspace per grapheme cluster", () => {
++    const cases = {
++        "a family emoji": "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}",
++        "a flag": "\u{1F1EB}\u{1F1F7}",
++        "a skin tone": "\u{1F44D}\u{1F3FD}",
++        "a variation selector": "\u2764\uFE0F",
++        "e and a combining acute": "e\u0301",
++    };
++    for (const [label, cluster] of Object.entries(cases)) {
++        assert.equal(clusters(Array.from(cluster)).length, 1, label);
++        const tracker = new TextTracker();
++        const typed = tracker.update(field("ab" + cluster));
++        assert.equal(typed.ops.filter(op => op.unicode !== undefined || op.down).length > 0, true, label);
++        // the field deletes the cluster whole: one desktop Backspace
++        assert.deepEqual(keys(tracker.update(field("ab")).ops), ["Backspace"], label);
++    }
++});
++
++test("a change inside a cluster retypes the cluster", () => {
++    const tracker = new TextTracker();
++    tracker.update(field("\u{1F44D}\u{1F3FD}"));
++    // the IME swaps the skin tone: one Backspace for the old cluster, then the new one
++    const { ops } = tracker.update(field("\u{1F44D}\u{1F3FF}"));
++    assert.deepEqual(keys(ops), ["Backspace"]);
++    assert.deepEqual(ops.filter(op => op.unicode !== undefined), [{ unicode: 0x1F44D }, { unicode: 0x1F3FF }]);
++});
++
++test("the insert cap counts folded characters", () => {
++    const tracker = new TextTracker();
++    // 43 ellipses fold to 129 dots
++    assert.equal(tracker.update(field("\u2026".repeat(43))).refused, true);
++    assert.equal(new TextTracker().update(field("\u2026".repeat(42) + "ab")).refused, false);
++});
++
++test("bidi controls are not typed", () => {
++    for (const cp of [0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]) {
++        assert.equal(isTypeable(String.fromCodePoint(cp)), false, cp.toString(16));
++    }
++    const { ops, dropped } = new TextTracker().update(field("a\u202Eb"));
++    assert.equal(dropped, 1);
++    assert.equal(replay(ops), "ab");
 +});
