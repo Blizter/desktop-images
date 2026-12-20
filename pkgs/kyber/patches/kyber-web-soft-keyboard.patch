@@ -44,10 +44,10 @@ index 72b2af6..3704222 100644
              const reason = event.reason();
 diff --git a/html/softkbd.js b/html/softkbd.js
 new file mode 100644
-index 0000000..5422357
+index 0000000..8a184ea
 --- /dev/null
 +++ b/html/softkbd.js
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,385 @@
 +// softkbd.js: a soft keyboard for touch devices (Android's Gboard first).
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -64,14 +64,10 @@ index 0000000..5422357
 +// desktop is resized. The canvas is panned up (CSS translate) so the last tap
 +// stays above the keyboard. Where it is not shown, the page is left as it was.
 +
-+import { EMPTY, HEAD, Modifiers, TAIL, TextTracker, caretMove, isBlockedInputType, modifierCodes, needsReset, press } from "./softkbd_core.js";
++import { EMPTY, HEAD, Modifiers, Outbox, TAIL, TextTracker, caretMove, isBlockedInputType, modifierCodes, needsReset, press, withModifiers } from "./softkbd_core.js";
++import { SOFT_KEY_CODES } from "./softkbd_map.js";
 +
 +const IDLE_RESET_MS = 1000;
-+// Kyber's input queue to the network holds 64 packets and refuses more until
-+// its sender has run: packets go in chunks, with the event loop in between.
-+const SEND_CHUNK = 32;
-+// A queue still full after this many tries in a row: only key releases are kept.
-+const FULL_TRIES = 200;
 +const KEYBOARD_MIN_HEIGHT = 100;
 +const PAN_MARGIN = 24;
 +
@@ -153,8 +149,6 @@ index 0000000..5422357
 +        dropped: 0,
 +        failed: 0,
 +        refused: 0,
-+        outbox: [],
-+        pumping: false,
 +        listeners: [],
 +    };
 +
@@ -194,44 +188,15 @@ index 0000000..5422357
 +        state.toastTimer = setTimeout(() => toast.classList.remove("show"), 2000);
 +    }
 +
-+    // In order, through a queue of our own; see SEND_CHUNK.
++    // In order, through the outbox (softkbd_core.js): Kyber's input queue is small.
++    state.outbox = new Outbox(() => state.getClient(), {
++        onFailed: count => {
++            state.failed += count;
++            console.info(`softkbd: ${state.failed} key events failed to send`);
++        },
++    });
 +    function send(ops) {
-+        state.outbox.push(...ops);
-+        if (!state.pumping) pump();
-+    }
-+
-+    async function pump() {
-+        state.pumping = true;
-+        let full = 0;
-+        while (state.outbox.length) {
-+            let sent = 0;
-+            while (state.outbox.length && sent < SEND_CHUNK) {
-+                const op = state.outbox[0];
-+                try {
-+                    const client = state.getClient();
-+                    if (!client) throw new Error("no client");
-+                    if ("unicode" in op) client.send_unicode(op.unicode);
-+                    else client.send_key(op.key, op.down);
-+                } catch (error) {
-+                    if (/queue is full/.test(String(error))) break;
-+                    state.failed++;
-+                    console.info(`softkbd: ${state.failed} key events failed to send`);
-+                }
-+                state.outbox.shift();
-+                sent++;
-+                full = 0;
-+            }
-+            if (!state.outbox.length) break;
-+            if (sent === 0 && ++full >= FULL_TRIES) {
-+                const before = state.outbox.length;
-+                state.outbox = state.outbox.filter(op => op.down === false);
-+                state.failed += before - state.outbox.length;
-+                console.info(`softkbd: ${state.failed} key events failed to send`);
-+                full = 0;
-+            }
-+            await new Promise(resolve => setTimeout(resolve, sent ? 0 : 10));
-+        }
-+        state.pumping = false;
++        state.outbox.push(ops);
 +    }
 +
 +    function resetField() {
@@ -344,10 +309,20 @@ index 0000000..5422357
 +    // go on to it: it sends them and cancels them, so the field does not change.
 +    // Except a held key's repeats, which Kyber skips without cancelling (the X
 +    // server repeats the key itself): cancelled here, or the field would type them too.
++    // And while soft-keyboard operations are still queued, a hardware key waits
++    // behind them, in the same queue, so the order typed is the order sent.
 +    for (const type of ["keydown", "keyup"]) {
 +        on(input, type, event => {
-+            if (event.isComposing || event.keyCode === 229 || event.key === "Unidentified") event.stopPropagation();
-+            else if (event.repeat) event.preventDefault();
++            if (event.isComposing || event.keyCode === 229 || event.key === "Unidentified") {
++                event.stopPropagation();
++            } else if (event.repeat) {
++                event.preventDefault();
++                if (state.outbox.pending) event.stopPropagation();
++            } else if (state.outbox.pending && SOFT_KEY_CODES.has(event.code)) {
++                event.preventDefault();
++                event.stopPropagation();
++                send([{ key: event.code, down: type === "keydown" }]);
++            }
 +        }, true);
 +    }
 +    on(input, "focus", () => {
@@ -428,7 +403,7 @@ index 0000000..5422357
 +            bar.classList.toggle("fn");
 +            layout();
 +        } else if (action === "ctrlaltdel") {
-+            try { state.getClient()?.send_ctrl_alt_del(); } catch { state.failed++; }
++            send(withModifiers("Delete", ["Control", "Alt"]));
 +        }
 +    });
 +    on(bar, "pointercancel", release);
@@ -447,6 +422,8 @@ index 0000000..5422357
 +
 +    state.destroy = () => {
 +        releaseHeld();
++        // Only releases go on, and only to this stream's client.
++        state.outbox.close();
 +        clearTimeout(state.idleTimer);
 +        clearTimeout(state.toastTimer);
 +        for (const [target, type, handler, options] of state.listeners) target.removeEventListener(type, handler, options);
@@ -458,10 +435,10 @@ index 0000000..5422357
 +}
 diff --git a/html/softkbd_core.js b/html/softkbd_core.js
 new file mode 100644
-index 0000000..686bca4
+index 0000000..6d62b65
 --- /dev/null
 +++ b/html/softkbd_core.js
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,334 @@
 +// softkbd_core.js: what the soft keyboard sends, from what the text field holds.
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -713,12 +690,95 @@ index 0000000..686bca4
 +        : codePoints(value.slice(home, selectionStart));
 +    return { arrows, snap: true };
 +}
++
++// Kyber's input queue to the network holds 64 packets and refuses more until
++// its sender has run. The soft keyboard's operations go through this outbox:
++// in order, at most `chunk` at a time with `gapMs` in between (headroom for a
++// hardware keyboard's keys and the mouse), and again when the queue was full.
++// client.send_key / send_unicode return false when the queue is full (nothing
++// sent: tried again), and throw on any other error (the operation is dropped).
++// `client()` is read at every send.
++export class Outbox {
++    constructor(client, { chunk = 16, gapMs = 4, fullTries = 200, wait, onFailed } = {}) {
++        this.client = client;
++        this.chunk = chunk;
++        this.gapMs = gapMs;
++        this.fullTries = fullTries;
++        this.wait = wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
++        this.onFailed = onFailed ?? (() => {});
++        this.ops = [];
++        this.running = null;
++        this.closedFor = undefined;
++    }
++
++    get pending() {
++        return this.ops.length;
++    }
++
++    push(ops) {
++        if (this.closedFor !== undefined) return this.running ?? Promise.resolve();
++        this.ops.push(...ops);
++        this.running ??= this.pump().finally(() => { this.running = null; });
++        return this.running;
++    }
++
++    // The keyboard goes (streaming stopped, a reconnect): only key releases are
++    // kept, for the client that had the presses. Nothing goes to another one.
++    close() {
++        this.closedFor = this.client();
++        this.ops = this.ops.filter(op => op.down === false);
++        if (!this.running && this.ops.length) this.running = this.pump().finally(() => { this.running = null; });
++        return this.running ?? Promise.resolve();
++    }
++
++    send(op) {
++        const client = this.client();
++        if (!client) throw new Error("no client");
++        return "unicode" in op ? client.send_unicode(op.unicode) : client.send_key(op.key, op.down);
++    }
++
++    async pump() {
++        let full = 0;
++        while (this.ops.length) {
++            if (this.closedFor !== undefined && this.client() !== this.closedFor) {
++                this.ops = [];
++                break;
++            }
++            let sent = 0;
++            let refused = false;
++            while (this.ops.length && sent < this.chunk) {
++                let accepted;
++                try {
++                    accepted = this.send(this.ops[0]) !== false;
++                } catch {
++                    this.onFailed(1);
++                    accepted = true; // dropped, not retried
++                }
++                if (!accepted) {
++                    refused = true;
++                    break;
++                }
++                this.ops.shift();
++                sent++;
++            }
++            full = refused && sent === 0 ? full + 1 : 0;
++            if (full >= this.fullTries) {
++                // Still full: keep only the releases, so no key stays down.
++                const before = this.ops.length;
++                this.ops = this.ops.filter(op => op.down === false);
++                this.onFailed(before - this.ops.length);
++                full = 0;
++            }
++            if (this.ops.length) await this.wait(refused ? this.gapMs * 2 : this.gapMs);
++        }
++    }
++}
 diff --git a/html/softkbd_map.js b/html/softkbd_map.js
 new file mode 100644
-index 0000000..db780d2
+index 0000000..b16d720
 --- /dev/null
 +++ b/html/softkbd_map.js
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,50 @@
 +// softkbd_map.js: the soft keyboard's characters as key presses on a US layout.
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -758,6 +818,17 @@ index 0000000..db780d2
 +export function fold(ch) {
 +    return FOLD[ch] ?? ch;
 +}
++
++// The KeyboardEvent.code values the wasm send_key takes (its soft_key_codes!).
++export const SOFT_KEY_CODES = new Set([
++    ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(c => `Key${c}`),
++    ..."0123456789".split("").map(d => `Digit${d}`),
++    "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Backquote",
++    "Comma", "Period", "Slash", "Space", "Enter", "Tab", "Backspace", "Escape", "Delete", "Insert",
++    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
++    ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
++    "ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft",
++]);
 diff --git a/html/ui.css b/html/ui.css
 index dfb3b3a..025e456 100644
 --- a/html/ui.css
@@ -872,7 +943,7 @@ index dfb3b3a..025e456 100644
 +  opacity: 1;
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index 9d18ff4..dfe5040 100644
+index 9d18ff4..0de4fab 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -862,6 +862,54 @@ impl Client {
@@ -881,10 +952,11 @@ index 9d18ff4..dfe5040 100644
  
 +    // One key, by its KeyboardEvent.code ("KeyA", "ShiftLeft", "Enter"), as if a
 +    // hardware keyboard pressed or released it: for the soft keyboard, whose
-+    // characters come with no usable key events. Errors on an unknown code or
++    // characters come with no usable key events. false: the input queue is full
++    // for now, nothing was sent (try again later). Errors on an unknown code or
 +    // when not streaming.
 +    #[wasm_bindgen]
-+    pub fn send_key(&self, code: &str, pressed: bool) -> JsResult<()> {
++    pub fn send_key(&self, code: &str, pressed: bool) -> JsResult<bool> {
 +        use keycode::KeyMap;
 +
 +        let Some(code) = soft_key_code(code) else {
@@ -899,9 +971,10 @@ index 9d18ff4..dfe5040 100644
 +
 +    // One character typed as such, whatever the desktop's keymap: for the soft
 +    // keyboard's characters that no key of the layout makes (accents, emoji).
-+    // Errors on a value that is not a Unicode scalar or when not streaming.
++    // false: the input queue is full for now, as for send_key. Errors on a value
++    // that is not a Unicode scalar or when not streaming.
 +    #[wasm_bindgen]
-+    pub fn send_unicode(&self, code_point: u32) -> JsResult<()> {
++    pub fn send_unicode(&self, code_point: u32) -> JsResult<bool> {
 +        let Some(character) = char::from_u32(code_point) else {
 +            return Err(js_sys::Error::new("Not a Unicode scalar value"));
 +        };
@@ -911,20 +984,18 @@ index 9d18ff4..dfe5040 100644
 +        )))
 +    }
 +
-+    fn send_input(&self, payload: kynput::Payload) -> JsResult<()> {
++    fn send_input(&self, payload: kynput::Payload) -> JsResult<bool> {
 +        let input_context = self.input_context.borrow();
 +        let Some(input_context) = input_context.as_ref() else {
 +            return Err(js_sys::Error::new("Not streaming"));
 +        };
 +
 +        let pkt = kynput::InputPacket::new(kynput::InputTarget::Host, payload);
-+        input_context
-+            .pipeline
-+            .get_input_sink()
-+            .consume(pkt)
-+            .map_err(Error::from)?;
-+
-+        Ok(())
++        match input_context.pipeline.get_input_sink().consume(pkt) {
++            Ok(()) => Ok(true),
++            Err(kynput::Error::QueueFull) => Ok(false),
++            Err(err) => Err(Error::from(err).into()),
++        }
 +    }
 +
      #[wasm_bindgen]
@@ -964,10 +1035,10 @@ index 9d18ff4..dfe5040 100644
      console_log::init_with_level(log::Level::Info).unwrap();
 diff --git a/test/softkbd.test.js b/test/softkbd.test.js
 new file mode 100644
-index 0000000..3ca3c46
+index 0000000..58e1150
 --- /dev/null
 +++ b/test/softkbd.test.js
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,409 @@
 +// softkbd.test.js: the soft keyboard's map and diff (html/softkbd_map.js, html/softkbd_core.js).
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
@@ -976,8 +1047,8 @@ index 0000000..3ca3c46
 +
 +import { FOLD, fold, keyFor } from "../html/softkbd_map.js";
 +import {
-+    EMPTY, HEAD, INSERT_CAP, Modifiers, TAIL, TextTracker, caretMove, clusters, isBlockedInputType, isTypeable, needsReset,
-+    planChar,
++    EMPTY, HEAD, INSERT_CAP, Modifiers, Outbox, TAIL, TextTracker, caretMove, clusters, isBlockedInputType, isTypeable, needsReset,
++    planChar, press,
 +} from "../html/softkbd_core.js";
 +
 +// The field's value with the user's text between the sentinels.
@@ -1293,4 +1364,87 @@ index 0000000..3ca3c46
 +    const { ops, dropped } = new TextTracker().update(field("a\u202Eb"));
 +    assert.equal(dropped, 1);
 +    assert.equal(replay(ops), "ab");
++});
++
++// A client with Kyber's queue: `room` packets, refused (false) beyond it until
++// drained; the first `refuseFirst` sends are refused too.
++function queueClient({ room = 64, refuseFirst = 0 } = {}) {
++    const client = { room, sent: [], queued: [], refusals: 0 };
++    const take = item => {
++        if (client.refusals < refuseFirst || client.queued.length >= client.room) {
++            client.refusals++;
++            return false;
++        }
++        client.queued.push(item);
++        return true;
++    };
++    client.send_key = (code, down) => take(`${code}${down ? "+" : "-"}`);
++    client.send_unicode = cp => take(`U+${cp.toString(16)}`);
++    client.drain = () => client.sent.push(...client.queued.splice(0));
++    return client;
++}
++
++const name = op => ("unicode" in op ? `U+${op.unicode.toString(16)}` : `${op.key}${op.down ? "+" : "-"}`);
++
++test("the outbox loses nothing and keeps the order through a full queue", async () => {
++    const client = queueClient({ room: 10, refuseFirst: 3 });
++    const outbox = new Outbox(() => client, { gapMs: 0, wait: async () => client.drain() });
++    const ops = [];
++    for (let i = 0; i < 100; i++) ops.push({ unicode: 0x430 + (i % 32) }, ...press("Backspace"));
++    await outbox.push(ops);
++    client.drain();
++    assert.deepEqual(client.sent, ops.map(name));
++    assert.ok(client.refusals > 3);
++});
++
++test("the outbox sends at most 16 between waits", async () => {
++    const client = queueClient({ room: 1000 });
++    let largest = 0;
++    const outbox = new Outbox(() => client, { gapMs: 0, wait: async () => {
++        largest = Math.max(largest, client.queued.length);
++        client.drain();
++    } });
++    await outbox.push(Array.from({ length: 100 }, () => ({ unicode: 0xe9 })));
++    assert.equal(largest, 16);
++});
++
++test("a queue that stays full: after the try limit only the releases are kept", async () => {
++    const client = queueClient({ room: 0 });
++    let failed = 0;
++    let tries = 0;
++    const outbox = new Outbox(() => client, {
++        gapMs: 0, fullTries: 5, onFailed: n => { failed += n; },
++        // room again once the limit has passed, so the releases go
++        wait: async () => { if (++tries === 5) client.room = 64; },
++    });
++    await outbox.push([{ key: "ControlLeft", down: true }, ...press("KeyC"), { key: "ControlLeft", down: false }]);
++    client.drain();
++    assert.equal(failed, 2);
++    assert.deepEqual(client.sent, ["KeyC-", "ControlLeft-"]);
++});
++
++test("a closed outbox keeps only releases, for the same client only", async () => {
++    const client = queueClient({ room: 0 });
++    const outbox = new Outbox(() => client, { gapMs: 0, wait: async () => { client.room = 64; } });
++    const running = outbox.push([{ key: "ShiftLeft", down: true }, { unicode: 0xe9 }, { key: "ShiftLeft", down: false }]);
++    outbox.close();
++    assert.deepEqual(outbox.ops, [{ key: "ShiftLeft", down: false }]);
++    await running;
++    client.drain();
++    assert.deepEqual(client.sent, ["ShiftLeft-"]);
++    // nothing new is taken once closed
++    outbox.push(press("KeyA"));
++    assert.equal(outbox.pending, 0);
++});
++
++test("a closed outbox sends nothing to another client (a reconnect)", async () => {
++    let current = queueClient({ room: 0 });
++    const next = queueClient({ room: 64 });
++    const outbox = new Outbox(() => current, { gapMs: 0, wait: async () => {} });
++    const running = outbox.push([{ key: "AltLeft", down: true }, { key: "AltLeft", down: false }]);
++    outbox.close();
++    current = next; // the stream reconnected with another client
++    await running;
++    assert.deepEqual(next.queued, []);
++    assert.equal(outbox.pending, 0);
 +});
