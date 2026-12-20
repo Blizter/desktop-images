@@ -775,10 +775,10 @@ index 0000000..6d62b65
 +}
 diff --git a/html/softkbd_map.js b/html/softkbd_map.js
 new file mode 100644
-index 0000000..b16d720
+index 0000000..989f91b
 --- /dev/null
 +++ b/html/softkbd_map.js
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +// softkbd_map.js: the soft keyboard's characters as key presses on a US layout.
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +//
@@ -828,6 +828,7 @@ index 0000000..b16d720
 +    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
 +    ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
 +    "ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft",
++    "ControlRight", "ShiftRight", "AltRight", "MetaRight",
 +]);
 diff --git a/html/ui.css b/html/ui.css
 index dfb3b3a..025e456 100644
@@ -943,7 +944,7 @@ index dfb3b3a..025e456 100644
 +  opacity: 1;
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index 9d18ff4..0de4fab 100644
+index 9d18ff4..ce1d333 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -862,6 +862,54 @@ impl Client {
@@ -1001,7 +1002,7 @@ index 9d18ff4..0de4fab 100644
      #[wasm_bindgen]
      pub async fn flush_logs(&self) -> JsResult<()> {
          if let Some(flusher) = &self.flusher {
-@@ -872,6 +920,31 @@ impl Client {
+@@ -872,6 +920,32 @@ impl Client {
      }
  }
  
@@ -1028,6 +1029,7 @@ index 9d18ff4..0de4fab 100644
 +    ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Home, End, PageUp, PageDown,
 +    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
 +    ControlLeft, ShiftLeft, AltLeft, MetaLeft,
++    ControlRight, ShiftRight, AltRight, MetaRight,
 +);
 +
  #[wasm_bindgen(start)]
@@ -1035,17 +1037,17 @@ index 9d18ff4..0de4fab 100644
      console_log::init_with_level(log::Level::Info).unwrap();
 diff --git a/test/softkbd.test.js b/test/softkbd.test.js
 new file mode 100644
-index 0000000..58e1150
+index 0000000..4ba92a9
 --- /dev/null
 +++ b/test/softkbd.test.js
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,418 @@
 +// softkbd.test.js: the soft keyboard's map and diff (html/softkbd_map.js, html/softkbd_core.js).
 +// SPDX-License-Identifier: AGPL-3.0-or-later
 +
 +import { test } from "node:test";
 +import assert from "node:assert/strict";
 +
-+import { FOLD, fold, keyFor } from "../html/softkbd_map.js";
++import { FOLD, SOFT_KEY_CODES, fold, keyFor } from "../html/softkbd_map.js";
 +import {
 +    EMPTY, HEAD, INSERT_CAP, Modifiers, Outbox, TAIL, TextTracker, caretMove, clusters, isBlockedInputType, isTypeable, needsReset,
 +    planChar, press,
@@ -1447,4 +1449,13 @@ index 0000000..58e1150
 +    await running;
 +    assert.deepEqual(next.queued, []);
 +    assert.equal(outbox.pending, 0);
++});
++
++test("the codes send_key takes cover both hands' modifiers and every key the map and bar use", () => {
++    for (const side of ["Left", "Right"]) {
++        for (const name of ["Control", "Shift", "Alt", "Meta"]) assert.ok(SOFT_KEY_CODES.has(name + side), name + side);
++    }
++    for (let cp = 0x20; cp <= 0x7e; cp++) assert.ok(SOFT_KEY_CODES.has(keyFor(String.fromCharCode(cp)).code));
++    for (const code of ["Escape", "Tab", "Backspace", "Delete", "ArrowLeft", "Home", "PageDown", "F12"]) assert.ok(SOFT_KEY_CODES.has(code), code);
++    assert.equal(SOFT_KEY_CODES.has("NumpadEnter"), false);
 +});
