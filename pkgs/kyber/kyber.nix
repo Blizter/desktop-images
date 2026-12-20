@@ -22,9 +22,14 @@
   rustc,
   gnupatch,
   pkg-config,
+  # Test-only builds (checks/renewal.nix): extra kycontroller features, e.g. test-cert-renewal.
+  extraFeatures ? [ ],
 }:
+let
+  features = lib.concatStringsSep "," ([ "auth-jwt" "auth-oidc" "cli" "kyhub" ] ++ extraFeatures);
+in
 stdenv.mkDerivation {
-  pname = "kyber";
+  pname = if extraFeatures == [ ] then "kyber" else "kyber-test";
   inherit version src;
 
   cargoRoot = "kyctl";
@@ -55,13 +60,20 @@ stdenv.mkDerivation {
   '';
 
   dontConfigure = true;
-  doCheck = false;
+  # Only kyctl-port-release.patch's unit tests (the certificate renewal).
+  doCheck = true;
 
   buildPhase = ''
     runHook preBuild
     cd kyctl
-    cargo build -p kycontroller --features=auth-jwt,auth-oidc,cli,kyhub --release
+    cargo build -p kycontroller --features=${features} --release
     runHook postBuild
+  '';
+
+  checkPhase = ''
+    runHook preCheck
+    cargo test -p kycontroller --features=${features} --release --bin kycontroller -- kymux_controller::tests
+    runHook postCheck
   '';
 
   installPhase = ''

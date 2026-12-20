@@ -103,6 +103,8 @@ lib.makeScope newScope (
     kynput = self.callPackage ./kynput.nix { };
     kyber-web = self.callPackage ./web.nix { };
     kyber = self.callPackage ./kyber.nix { };
+    # Test only (checks/renewal.nix): the certificate renewal delay comes from an env var.
+    kyber-test-renewal = self.callPackage ./kyber.nix { extraFeatures = [ "test-cert-renewal" ]; };
     kyber-source = self.callPackage ./source.nix { };
     smoke = self.callPackage ./smoke.nix { };
 

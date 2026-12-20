@@ -277,6 +277,7 @@ let
       # session over Kyber's WebSocket transport (H.264 video, audio, input) and reads what comes.
       # Meanwhile the screen changes (the pointer moves over a window), so there is something to encode.
       # First the QUIC data plane alone: its UDP listener (the contract's UDP 8443) while a client is signed in.
+      mux_mark = streaming.succeed("date '+%Y-%m-%d %H:%M:%S.%N'").strip()[:23]
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 6 mux >/tmp/mux.json 2>/tmp/mux.err &")
       streaming.wait_until_succeeds("ss -Hlunp | grep -q ':8443 '", timeout=timedelta(seconds=30))
       udp = streaming.succeed("ss -Hlunp | grep ':8443 '")
@@ -289,6 +290,9 @@ let
       # The session ended, the seat is free. The listener stays (kyctl-port-release.patch): stopping it
       # left the socket bound while the old connection's handles lived, and the next stream's bind failed.
       check("the QUIC-only session logs out", json.loads(streaming.succeed("tail -n 1 /tmp/mux.json"))["logout"] == 200)
+      mux_log = streaming.succeed(f"journalctl -u windbreak-desktop.service --since '{mux_mark}' --no-pager -o cat")
+      check("kycontroller ended that session (the seat is free)", "Session stopped" in mux_log,
+            "\n".join(l for l in mux_log.splitlines() if "kycontroller" in l)[-800:])
       check("UDP 8443 stays bound by kycontroller after the session ends", "kycontroller" in streaming.succeed("ss -Hlunp | grep ':8443 ' || true"))
       streaming.execute("${pkgs.python3}/bin/python3 ${./kyber_probe.py} ${idp}/token 12 >/tmp/probe.json 2>/tmp/probe.err &")
       streaming.wait_until_succeeds("grep -q start_session /tmp/probe.err", timeout=timedelta(seconds=30))

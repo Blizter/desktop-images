@@ -5,6 +5,9 @@
 # new session's start could fail with "Kymux start rejected: ... AddrInUse" (adaptive-resolution
 # spike, 2026-12-18). Each cycle must give a first video frame, a 1920x1080 canvas, a WebTransport
 # session, a stream that flows for 5 s and no AddrInUse in the journal; any miss fails the build.
+# One unscored warm-up open comes first. Over the run the endpoint must start exactly once and never
+# stop (stock starts it per session, so a revert of the patch fails here), and at most one cycle may
+# need a second open because its page never reached Kyber.
 { self, pkgs }:
 
 let
@@ -142,7 +145,15 @@ let
       # Seconds on about:blank between closing a stream and opening the next: mostly at once.
       blanks = [0.2, 1, 0.2, 3, 0.5, 0.2, 8, 0.2, 1, 0.2]
       since_all = journal_mark()
+      # Unscored warm-up: the first page load after boot compiles the client's wasm and starts
+      # Chromium's decoder cold (on a busy host it missed its first frame in 2 of 3 runs).
+      warm = probe("open", url=url, blank=0.2)["at"]
+      started = time.monotonic()
+      while time.monotonic() - started < 120 and not any("First video frame rendered" in e for e in events_since(warm)):
+          time.sleep(0.5)
+      print(f"WARM-UP first frame: {'none in 120 s' if time.monotonic() - started >= 120 else f'{time.monotonic() - started:.1f} s'} (not scored)")
       timings = []
+      retries = []
       for cycle in range(1, ${toString cycles} + 1):
           blank = blanks[(cycle - 1) % len(blanks)]
           mark = journal_mark()
@@ -162,6 +173,7 @@ let
               # own wasm download) says nothing about the data plane: once more, reported.
               if frame is not None or "Logging in" in log or attempt == 2:
                   break
+              retries.append(cycle)
               print(f"RETRY cycle {cycle}: the page never signed in to Kyber; its last events\n" + "\n".join(events_since(opened)[-5:]))
           events = events_since(opened)
           addr_in_use = log.count("AddrInUse")
@@ -170,6 +182,7 @@ let
           result(f"{label}: no AddrInUse", addr_in_use == 0, f"{addr_in_use} lines" if addr_in_use else "")
           result(f"{label}: a first video frame", frame is not None, f"{frame:.1f} s after opening" if frame is not None else "none in 90 s")
           if frame is None:
+              print(f"MISSED cycle {cycle}: 'Logging in' in the log: {'Logging in' in log}, 'Session started' in the log: {'Session started' in log}")
               print(f"KYBER log, cycle {cycle} (kycontroller and errors)\n" + "\n".join(l for l in log.splitlines() if "kycontroller" in l or "ERROR" in l)[-6000:])
               print(f"PROBE samples, cycle {cycle}\n" + client.execute("grep -a '^{' /tmp/probe.err | tail -n 3 | cut -c1-300")[1])
               print(f"BROWSER events, cycle {cycle}\n" + "\n".join(events[-30:]))
@@ -191,6 +204,12 @@ let
       whole = kyber_log(since_all)
       for line in ["Starting common Kymux server", "Stopping shared Kymux infrastructure", "Kymux start rejected", "Session started"]:
           print(f"COUNT {line}: {whole.count(line)}")
+      # The revert detector: stock Kyber starts (and stops) the endpoint once per session.
+      result("one data-plane endpoint for the whole run (warm-up and every cycle)", whole.count("Starting common Kymux server") == 1,
+             f"started {whole.count('Starting common Kymux server')} times")
+      result("the endpoint is never stopped", whole.count("Stopping shared Kymux infrastructure") == 0,
+             f"stopped {whole.count('Stopping shared Kymux infrastructure')} times")
+      result("at most one retry of a page that never reached Kyber", len(retries) <= 1, f"retried cycles {retries}" if retries else "none")
       print("KYBER log lines naming the data plane\n" + "\n".join(
           l for l in kyber_log(since_all).splitlines() if any(k in l for k in ["Kymux", "kymux", "AddrInUse", "Session st", "takes over"]))[-6000:])
       assert not failures, failures
