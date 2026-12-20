@@ -33,7 +33,10 @@ let
       environment.systemPackages = [ gtkTyped ];
     };
     nodes.client = {
-      virtualisation.memorySize = 3072;
+      # 10 GiB: the page's software video decoder falls behind and its backlog grows (about 1 GiB a
+      # minute while the screen changes a lot); at 3 and 6 GiB the keyboard steps (several minutes of
+      # streaming) ran the VM out of memory and the page stalled.
+      virtualisation.memorySize = 10240;
       virtualisation.cores = 4;
       environment.systemPackages = [ pkgs.chromium pkgs.python3 ];
     };
@@ -41,6 +44,7 @@ let
     testScript = { nodes, ... }: ''
       import base64
       import json
+      import re
       import os
       import subprocess
       import time
@@ -80,7 +84,7 @@ let
       # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
       # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
       address = "${nodes.desktop.networking.primaryIPAddress}"
-      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/?touch_keyboard=on#kyber={token}' 240 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
+      client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/?touch_keyboard=on#kyber={token}' 1200 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
       print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
       # The first picture takes a while: Chromium's software H.264 decoder starts slowly.
@@ -100,7 +104,13 @@ let
       def probe_steps(steps):
           payload = base64.b64encode(json.dumps(steps).encode()).decode()
           client.succeed(f"rm -f /tmp/probe.cmd.out; echo {payload} | base64 -d >/tmp/probe.cmd.tmp; mv /tmp/probe.cmd.tmp /tmp/probe.cmd")
-          client.wait_until_succeeds("test -s /tmp/probe.cmd.out", timeout=timedelta(seconds=150))
+          try:
+              client.wait_until_succeeds("test -s /tmp/probe.cmd.out", timeout=timedelta(seconds=150))
+          except Exception:
+              print("KEYBOARD probe stuck; its last events\n" + client.execute("grep -a EVENT /tmp/probe.err | tail -25 | cut -c1-300")[1])
+              print("CLIENT top\n" + client.execute("top -b -n 1 -w 200 | head -14")[1])
+              print("CHROMIUM log\n" + client.execute("tail -20 /tmp/chromium.log")[1])
+              raise
           results = json.loads(client.succeed("cat /tmp/probe.cmd.out"))
           print("KEYBOARD steps", json.dumps(steps, ensure_ascii=True)[:200], "->", json.dumps(results, ensure_ascii=True)[:400])
           return results
@@ -118,6 +128,9 @@ let
           time.sleep(1.5)  # and stays there: nothing doubled or late
           check(label, typed() == expected, repr(typed()))
 
+      # The browser path is under test, not the X server's autorepeat: a key-up the busy page delivers
+      # late must not turn into repeats.
+      desktop.succeed("as-desktop xset r off")
       # 1. A GTK text view on the desktop, focused.
       desktop.execute("as-desktop gtk-typed /tmp/typed >/tmp/gtk-typed.log 2>&1 &")
       try:
@@ -171,11 +184,66 @@ let
       probe_steps([{"insert": "ok"}])
       expected += b"ok"
       settles_at(expected, "typing goes on after a refused insert")
+      # 9. A held hardware key: its repeats change neither the field nor the desktop (the X server repeats keys itself).
+      time.sleep(1.5)  # past the field's idle reset
+      before = evaluate("document.getElementById('kb-input').value")
+      probe_steps([{"keydown": "KeyY", "text": "y"}] + [{"keydown": "KeyY", "text": "y", "repeat": True}] * 5 + [{"keyup": "KeyY", "text": "y"}])
+      time.sleep(2)
+      check("a held key's repeats do not change the textarea", evaluate("document.getElementById('kb-input').value") == before)
+      tail = typed()[len(expected):]
+      check("a held key arrives once (X autorepeat is off here)", tail == b"y", repr(tail))
+      expected = typed()
+      # 10. Ordering of keys and Unicode: "cafe", then the Backspace and é an autocorrect makes.
+      for _ in range(10):
+          probe_steps([{"insert": "cafe"}, {"eval": "document.execCommand('delete')"}, {"insert": "\u00e9"}, {"insert": "\n"}])
+      expected += "caf\u00e9\n".encode() * 10
+      settles_at(expected, "keys and Unicode keep their order: caf\u00e9 ten times")
+      # 11. One Backspace deletes a whole cluster (an emoji with joiners).
+      probe_steps([{"insert": "ab\U0001F468\u200d\U0001F469\u200d\U0001F467"}])
+      settles_at(expected + "ab\U0001F468\u200d\U0001F469\u200d\U0001F467".encode(), "a family emoji arrives as its five code points")
+      probe_steps([{"eval": "document.execCommand('delete')"}, {"insert": "\n"}])
+      expected += b"ab\n"
+      settles_at(expected, "one Backspace deletes the family emoji whole")
+      # 12. Cyrillic (every letter outside the layout) into an application that lags: no wrong letter.
+      #     15 distinct letters at once (the default keymap's 15 spare keycodes), then 10 others
+      #     more than a second later, which take the keycodes the first ones used.
+      desktop.succeed("pkill -USR1 -f gtk_typed.py")
+      first, second = "\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437\u0438\u0439\u043a\u043b\u043c\u043d\u043e" * 2, "\u043f\u0440\u0441\u0442\u0443\u0444\u0445\u0446\u0447\u0448"
+      probe_steps([{"insert": first}, {"sleep": 1.5}, {"insert": second}, {"insert": "\n"}])
+      expected += (first + second + "\n").encode()
+      settles_at(expected, "30 + 10 Cyrillic letters into a lagging application, byte for byte")
+      print("KEYBOARD spare keycodes:", desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a 'spare keycodes' | tail -2")[1].strip())
+      # 13. The server's cap, past the client's: ten inserts of 100 non-US characters at once (each
+      #     under the client's 128). The bucket refills while the server types (two X round trips a
+      #     character), so what it may type is 128 plus 64 a second of the time it took.
+      started = time.monotonic()
+      probe_steps([{"insert": "\u0436" * 100}] * 10)
+      previous, stable = None, 0
+      while stable < 4 and time.monotonic() - started < 60:
+          now = typed()
+          stable = stable + 1 if now == previous else 0
+          previous = now
+          time.sleep(0.5)
+      elapsed = time.monotonic() - started - 2  # less the 2 s the file was seen unchanged
+      probe_steps([{"sleep": 1.5}, {"insert": "\n"}])  # a packet after the run: the server logs it
+      time.sleep(3)
+      burst = typed()[len(expected):].decode()
+      count = burst.count("\u0436")
+      check("the server caps a flood of 1000 non-US characters (128, then 64 a second)",
+            count < 1000 and count <= 128 + 64 * elapsed + 64 and burst.endswith("\n"), f"{count} typed in {elapsed:.1f} s")
+      run = desktop.execute("journalctl -u windbreak-desktop.service --no-pager -o cat | grep -a 'dropped in the last run' | tail -1")[1].strip()
+      print("KEYBOARD server cap log:", run)
+      # Drops come in runs, each logged once it ends; nothing earlier in this test was dropped, so the
+      # total since start is this flood's.
+      total = re.search(r"since start \d+ typed, (\d+) dropped", run)
+      check("the server logs the dropped count, and only a count", total is not None and int(total.group(1)) == 1000 - count and "\u0436" not in run, run)
+      expected = typed()
       # 8. A tap on the desktop closes the keyboard.
       probe_steps([{"click": "#canvas"}])
       check("a tap on the desktop blurs the textarea", evaluate("(document.activeElement || {}).id") != "kb-input")
       check("the key bar hides with the keyboard", evaluate("getComputedStyle(document.getElementById('kb-bar')).display") == "none")
       desktop.execute("pkill -f gtk_typed.py")
+      print("KEYBOARD client memory after the keyboard steps\n" + client.succeed("free -m; ps -eo rss=,args= --sort=-rss | head -3 | cut -c1-120"))
 
       # What the encoder and the capture cost with one real client: first a still desktop, then a window dragged around.
       def cpu_ticks():
@@ -214,7 +282,12 @@ let
       # The X screen at the moment the browser takes its picture.
       desktop.succeed("as-desktop xwd -root -silent -out /run/windbreak-desktop/real.xwd")
       client.succeed("touch /tmp/probe.stop")
-      client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=180))
+      try:
+          client.wait_until_succeeds("test -s /tmp/probe.json", timeout=timedelta(seconds=180))
+      except Exception:
+          print("PROBE no result; its last lines\n" + client.execute("tail -15 /tmp/probe.err | cut -c1-300")[1])
+          print("CLIENT top\n" + client.execute("top -b -n 1 -w 200 | head -14")[1])
+          raise
       print("PROBE stderr\n" + client.succeed("grep -a -v EVENT /tmp/probe.err | tail -5 | cut -c1-300"))
       have_shot = client.execute("test -s /tmp/web.png")[0] == 0
       # The page's main thread is saturated by the software decoder on this host (its samples can be 40 s apart,
