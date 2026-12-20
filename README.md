@@ -676,9 +676,12 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   `Kymux start rejected: ... Socket bind failed: ... AddrInUse` and the page stayed on its placeholder (up to about
   90 s, adaptive-resolution spike). The endpoint now lives as long as kycontroller, so **UDP 8443 (or the session's
   data-plane port) stays bound once a first stream started**; its generated WebTransport certificate (valid two days)
-  is renewed in place after one. `kyber-reconnect-probe` (headless Chromium, 10 close-and-reopen cycles, 0.2 to 8 s
-  apart) is the test: stock, cycle 8 was rejected; patched, one endpoint start for all cycles and no rejection.
-  **Not established:** the certificate renewal after a day (not run: it needs a day of uptime or a clock change).
+  is renewed in place after one (a failed renewal keeps the old one until an hour before its end). Tests:
+  `kyber-reconnect-probe` (headless Chromium, 10 close-and-reopen cycles, 0.2 to 8 s apart; stock, cycle 8 was
+  rejected; patched, one endpoint start for all cycles and no rejection), `kyber-takeover-probe` (the old session's
+  connection still closes: 0.75 s after a logout, at a takeover), `kyber-renewal-probe` (a test build renewing after
+  30 s: new hash, no new bind, the next stream plays), the renewal's unit tests in the `kyber` build, and in
+  `session-office` a second QUIC-only session that must reuse the endpoint.
 - Not tested: seat takeover across two devices, real GPU-less frame rates at load, touch.
 
 ### Measurements (builder VM `nix-builder`, shared with other builds; test VMs 4 vCPU, 6 GiB, KVM)
