@@ -620,8 +620,18 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
 - Applications were tested only as far as "starts and shows a window" (plus Writer's recovery above, and
   Element's main window). A new LibreOffice profile no longer shows its Welcome dialog (`ooSetupLastVersion`
   in the profile defaults; the test records whether it appears).
-- Sound: only that the null sink and its monitor exist at 48 kHz, and that Kyber's audio stream delivers
-  Opus packets (silence). Not heard.
+- Sound: that the null sink and its monitor exist at 48 kHz, that Kyber's audio stream delivers Opus
+  packets (silence), and the web player's buffer: 200 ms in every flow that starts or restarts a stream
+  (`browser-office-probe` plays a 1 kHz tone and reads the player's target through DevTools,
+  `checks/browser_audio_flows.py`). Before `kyber-web-audio-buffer.patch` set the default where every
+  flow builds the config (`updateStreamingConfig`), only the portal's handoff, its reconnects and its
+  reloads through the portal had 200 ms; the sidebar's Connect (and Restart and the settings apply, which
+  call the same `updateConfig()`) and the return from an OIDC login gave the player's own 50 ms. Measured,
+  before / after: handoff 200 / 200, reconnect after a dropped control connection 200 / 200, reload
+  through the portal 200 / 200, sidebar Connect (config built without `audio_buffer`, so 50) / 200,
+  `updateStreamingConfig({})` and `({audio_buffer: NaN})` 50 / 200; a number the user gives (80, or 0)
+  stays. A frozen tab restarts nothing (no new player in 60 s) and a plain reload starts no stream. Not
+  heard, and not measured in a real browser with a real sound card.
 - Input: a client's keyboard and pointer reach X through XTEST; the WebSocket probe sends mouse positions over
   Kyber's input path (they reset the agent's idle time), not keys or buttons. The web client's input in the browser
   test is not exercised.
