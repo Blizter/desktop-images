@@ -679,7 +679,20 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   host); a long-run soak (thousands of sessions, or a session held for hours); the lab's `work` image only has it once
   rebuilt from a `main` with the patch and its pin bumped (the Dockerfile applies the same patch file; the build of
   `work image` was run from `main`, the session behaviour of that image was not).
-- Not tested: a reconnect or seat takeover, real GPU-less frame rates at load, touch.
+- **A new stream could fail with `AddrInUse` right after the previous one closed: fixed by
+  `work/patches/kyctl-port-release.patch`** (with `kymux-server-certificate.patch`). kycontroller stopped its
+  QUIC/WebTransport endpoint when the last session ended, but a quinn connection holds the UDP socket until its last
+  handle is dropped, and the old session's forwarding tasks keep handles for a while: the next `start_mux` logged
+  `Kymux start rejected: ... Socket bind failed: ... AddrInUse` and the page stayed on its placeholder (up to about
+  90 s, adaptive-resolution spike). The endpoint now lives as long as kycontroller, so **UDP 8443 (or the session's
+  data-plane port) stays bound once a first stream started**; its generated WebTransport certificate (valid two days)
+  is renewed in place after one (a failed renewal keeps the old one until an hour before its end). Tests:
+  `kyber-reconnect-probe` (headless Chromium, 10 close-and-reopen cycles, 0.2 to 8 s apart; stock, cycle 8 was
+  rejected; patched, one endpoint start for all cycles and no rejection), `kyber-takeover-probe` (the old session's
+  connection still closes: 0.75 s after a logout, at a takeover), `kyber-renewal-probe` (a test build renewing after
+  30 s: new hash, no new bind, the next stream plays), the renewal's unit tests in the `kyber` build, and in
+  `session-office` a second QUIC-only session that must reuse the endpoint.
+- Not tested: seat takeover across two devices, real GPU-less frame rates at load, touch.
 
 ### Measurements (builder VM `nix-builder`, shared with other builds; test VMs 4 vCPU, 6 GiB, KVM)
 

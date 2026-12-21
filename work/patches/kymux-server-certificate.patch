@@ -1,0 +1,99 @@
+diff --git a/kynet/src/driver/common.rs b/kynet/src/driver/common.rs
+index a391857..9f82276 100644
+--- a/kynet/src/driver/common.rs
++++ b/kynet/src/driver/common.rs
+@@ -41,6 +41,35 @@ pub struct CommonServerOptions {
+ /// on the same port, dispatching based on negotiated ALPN.
+ pub struct CommonServer {
+     quinn_endpoint: Arc<quinn::Endpoint>,
++    transport_config: Arc<quinn::TransportConfig>,
++}
++
++/// The server's TLS and QUIC configuration: one certificate, ALPN for Kymux (and WebTransport).
++fn server_config(
++    cert_chain: Vec<Certificate>,
++    key: PrivateKey,
++    transport_config: Arc<quinn::TransportConfig>,
++) -> Result<quinn::ServerConfig, ConnectionError> {
++    // Create rustls config with ALPN support for both protocols
++    let mut crypto_config = rustls::ServerConfig::builder()
++        .with_no_client_auth()
++        .with_single_cert(cert_chain, key)
++        .map_err(|e| ConnectionError(format!("TLS config error: {:?}", e)))?;
++
++    // Configure ALPN based on enabled features
++    #[allow(unused_mut)]
++    let mut alpn_protocols = vec![KYMUX_ALPN.to_vec()];
++    #[cfg(feature = "kynet-wtransport")]
++    alpn_protocols.push(wtransport_proto::WEBTRANSPORT_ALPN.to_vec());
++    crypto_config.alpn_protocols = alpn_protocols;
++
++    // Create Quinn server config
++    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
++        quinn::crypto::rustls::QuicServerConfig::try_from(crypto_config)
++            .map_err(|e| ConnectionError(format!("QUIC config error: {:?}", e)))?,
++    ));
++    server_config.transport_config(transport_config);
++    Ok(server_config)
+ }
+ 
+ impl CommonServer {
+@@ -50,25 +79,6 @@ impl CommonServer {
+         key: PrivateKey,
+         options: &CommonServerOptions,
+     ) -> Result<Self, ConnectionError> {
+-        // Create rustls config with ALPN support for both protocols
+-        let mut crypto_config = rustls::ServerConfig::builder()
+-            .with_no_client_auth()
+-            .with_single_cert(cert_chain, key)
+-            .map_err(|e| ConnectionError(format!("TLS config error: {:?}", e)))?;
+-
+-        // Configure ALPN based on enabled features
+-        #[allow(unused_mut)]
+-        let mut alpn_protocols = vec![KYMUX_ALPN.to_vec()];
+-        #[cfg(feature = "kynet-wtransport")]
+-        alpn_protocols.push(wtransport_proto::WEBTRANSPORT_ALPN.to_vec());
+-        crypto_config.alpn_protocols = alpn_protocols;
+-
+-        // Create Quinn server config
+-        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
+-            quinn::crypto::rustls::QuicServerConfig::try_from(crypto_config)
+-                .map_err(|e| ConnectionError(format!("QUIC config error: {:?}", e)))?,
+-        ));
+-
+         // Configure transport
+         let mut transport_config = quinn::TransportConfig::default();
+         transport_config.max_idle_timeout(
+@@ -79,7 +89,8 @@ impl CommonServer {
+                 .map_err(|_| ConnectionError("Invalid max_idle_timeout".to_string()))?,
+         );
+         transport_config.keep_alive_interval(options.keep_alive_interval);
+-        server_config.transport_config(Arc::new(transport_config));
++        let transport_config = Arc::new(transport_config);
++        let server_config = server_config(cert_chain, key, transport_config.clone())?;
+ 
+         // Create UDP socket with dual-stack support when binding to IPv6.
+         // quinn::Endpoint::server() doesn't set IPV6_V6ONLY=false, which means
+@@ -112,9 +123,22 @@ impl CommonServer {
+ 
+         Ok(Self {
+             quinn_endpoint: Arc::new(quinn_endpoint),
++            transport_config,
+         })
+     }
+ 
++    /// Serve new connections with this certificate. Open connections keep theirs, and the socket
++    /// stays bound: a server that outlives its certificate renews it without a new bind.
++    pub fn set_certificate(
++        &self,
++        cert_chain: Vec<Certificate>,
++        key: PrivateKey,
++    ) -> Result<(), ConnectionError> {
++        let server_config = server_config(cert_chain, key, self.transport_config.clone())?;
++        self.quinn_endpoint.set_server_config(Some(server_config));
++        Ok(())
++    }
++
+     pub fn start(
+         port: u16,
+         cert_chain: Vec<Certificate>,
