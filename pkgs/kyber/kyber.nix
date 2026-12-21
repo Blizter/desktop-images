@@ -3,6 +3,8 @@
 # share/kyber/webclient. kycontroller starts the other two by name, so its wrapper puts this
 # package's bin first on the PATH (work/start-desktop did it with the image's ENV).
 # work/patches/kyctl-seat-takeover.patch: a user takes over their own seat.
+# work/patches/kyctl-port-release.patch (with kymux-server-certificate.patch): one data-plane
+# endpoint for kycontroller's life, so a new session never finds the UDP port still bound.
 {
   lib,
   stdenv,
@@ -20,9 +22,14 @@
   rustc,
   gnupatch,
   pkg-config,
+  # Test-only builds (checks/renewal.nix): extra kycontroller features, e.g. test-cert-renewal.
+  extraFeatures ? [ ],
 }:
+let
+  features = lib.concatStringsSep "," ([ "auth-jwt" "auth-oidc" "cli" "kyhub" ] ++ extraFeatures);
+in
 stdenv.mkDerivation {
-  pname = "kyber";
+  pname = if extraFeatures == [ ] then "kyber" else "kyber-test";
   inherit version src;
 
   cargoRoot = "kyctl";
@@ -48,16 +55,25 @@ stdenv.mkDerivation {
     ${keycodeFix}
     patch -d kynput -p1 < ${patches.kynput}
     patch -d kyctl -p1 < ${patches.kyctl}
+    patch --fuzz=0 -d kyctl -p1 < ${patches.kyctlPortRelease}
+    patch --fuzz=0 -d kymux -p1 < ${patches.kymux}
   '';
 
   dontConfigure = true;
-  doCheck = false;
+  # Only kyctl-port-release.patch's unit tests (the certificate renewal).
+  doCheck = true;
 
   buildPhase = ''
     runHook preBuild
     cd kyctl
-    cargo build -p kycontroller --features=auth-jwt,auth-oidc,cli,kyhub --release
+    cargo build -p kycontroller --features=${features} --release
     runHook postBuild
+  '';
+
+  checkPhase = ''
+    runHook preCheck
+    cargo test -p kycontroller --features=${features} --release --bin kycontroller -- kymux_controller::tests
+    runHook postCheck
   '';
 
   installPhase = ''

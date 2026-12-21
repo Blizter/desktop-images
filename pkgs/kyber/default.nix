@@ -3,7 +3,7 @@
 # kyber-web (the web client) and kyber (kycontroller, with the other four assembled).
 #
 # Everything the builds fetch is pinned by hash in sources.json, written by update.sh from the
-# commits the Kyber release tags name. The same six patches as work/Dockerfile are applied
+# commits the Kyber release tags name. The same eight patches as work/Dockerfile are applied
 # (patches/, copied from work/patches). README.md says how to update it.
 {
   lib,
@@ -91,6 +91,8 @@ lib.makeScope newScope (
     patches = {
       kynput = ./patches/kynput-xtest-input.patch;
       kyctl = ./patches/kyctl-seat-takeover.patch;
+      kyctlPortRelease = ./patches/kyctl-port-release.patch;
+      kymux = ./patches/kymux-server-certificate.patch;
       webPortalLogin = ./patches/kyber-web-portal-login.patch;
       webAudioBuffer = ./patches/kyber-web-audio-buffer.patch;
       webSoftKeyboard = ./patches/kyber-web-soft-keyboard.patch;
@@ -102,6 +104,8 @@ lib.makeScope newScope (
     kynput = self.callPackage ./kynput.nix { };
     kyber-web = self.callPackage ./web.nix { };
     kyber = self.callPackage ./kyber.nix { };
+    # Test only (checks/renewal.nix): the certificate renewal delay comes from an env var.
+    kyber-test-renewal = self.callPackage ./kyber.nix { extraFeatures = [ "test-cert-renewal" ]; };
     kyber-source = self.callPackage ./source.nix { };
     smoke = self.callPackage ./smoke.nix { };
 

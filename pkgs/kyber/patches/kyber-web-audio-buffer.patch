@@ -1,15 +1,36 @@
+kyber-web: 200 ms of audio buffering in every flow, not only in the first connection's fallback.
+
+The page's default audio buffer is 50 ms, which crackles while the screen is busy (the player's
+buffer runs dry; lab, 2026-11-25). The first version of this patch set 200 ms in doConnect(),
+used only while no config exists yet: the portal's handoff, and the reconnects and restarts of
+that session, which reuse that config. Every other flow builds a config again with
+updateConfig() (ui.js: the sidebar's Connect, Restart and settings, the return from an OIDC
+login), leaves audio_buffer empty and so got 50 ms again.
+
+All of them build the config in updateStreamingConfig(), so the default is set there: 200 ms
+unless the user gave a number (the sidebar or the audio_buffer URL parameter); an empty
+field (no value, or NaN) gets the default too.
+
+Applies to apps/kyber-web 02b32fa (Kyber 0.29.0), html/script.js, after kyber-web-portal-login.patch
+(which touches other files). Drop it when upstream defaults to 200 ms or more.
+
 diff --git a/html/script.js b/html/script.js
-index cf298b7..50a202d 100644
+index cf298b7..9cc1f72 100644
 --- a/html/script.js
 +++ b/html/script.js
-@@ -476,7 +476,9 @@ export async function doConnect(optionalClientListener = null, host = null, port
-         port = defaultPort;
-     }
-     if (streamingConfig === null) {
--        await updateStreamingConfig(getConfigFromURLParams());
-+        // 200 ms of audio, not 50: sound crackled while the screen was busy, the web player's
-+        // buffer running dry. A page opened by a portal has no sidebar to set it. URL params win.
-+        await updateStreamingConfig({ audio_buffer: 200, ...getConfigFromURLParams() });
-     }
-
-     let credentials;
+@@ -370,6 +370,15 @@ export function getAutoReconnectParam() {
+ export async function updateStreamingConfig(config) {
+     await initPromise;
+ 
++    // 200 ms of audio, not 50, in every flow (the portal's handoff, the sidebar's Connect and
++    // Restart, the return from an OIDC login): sound crackled while the screen was busy, the web
++    // player's buffer running dry. Every flow builds its config here, so the default is set here
++    // and not in one caller. A value the user gave (sidebar or `audio_buffer` URL parameter) wins;
++    // an empty field (no value, or NaN) does not.
++    if (typeof config.audio_buffer !== "number" || isNaN(config.audio_buffer)) {
++        config = { ...config, audio_buffer: 200 };
++    }
++
+     let streamingConfigBuilder = new StreamingConfigBuilder();
+     
+     // Example: Configure gamepad blocklist to block specific gamepads

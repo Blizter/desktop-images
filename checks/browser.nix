@@ -72,6 +72,10 @@ let
 
       token = open("${idp}/token").read().strip()
       client.copy_from_host("${./browser_probe.py}", "/tmp/browser_probe.py")
+      client.copy_from_host("${./browser_audio_flows.py}", "/tmp/browser_audio_flows.py")
+      # A 1 kHz tone into the desktop's sink, so that the page's audio player has something to buffer.
+      desktop.succeed("cp ${./audio_tone.py} /tmp/audio_tone.py && chmod 644 /tmp/audio_tone.py")
+      desktop.execute("as-desktop-unit bash -c '${pkgs.python3}/bin/python3 /tmp/audio_tone.py | ${pkgs.pulseaudio}/bin/pacat --device=desktop --rate=48000 --format=s16le --channels=2 --latency-msec=50 >/tmp/pacat.log 2>&1 &'")
       client.execute(
           "chromium --headless=new --no-sandbox --disable-gpu --ignore-certificate-errors "
           "--autoplay-policy=no-user-gesture-required --window-size=1920,1080 "
@@ -80,10 +84,42 @@ let
       client.wait_until_succeeds("python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9222/json/version')\"", timeout=timedelta(seconds=120))
       print("CHROMIUM", client.succeed("python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9222/json/version').read().decode())\""))
 
+      address = "${nodes.desktop.networking.primaryIPAddress}"
+
+      # The audio buffer the page's player uses, in every way a page starts or restarts a stream
+      # (checks/browser_audio_flows.py), with the screen busy (a window dragged all the time). It runs
+      # first, apart from the picture checks below (those can fail on a slow host without it mattering
+      # here). The target is 200 ms (work/patches/kyber-web-audio-buffer.patch), not the player's 50.
+      desktop.execute("as-desktop-unit bash -c 'while true; do for x in 100 300 500 700; do wmctrl -r Nextcloud -e 0,$x,150,900,600; sleep 0.15; done; done >/dev/null 2>&1 &'")
+      flows_out = client.execute(f"python3 /tmp/browser_audio_flows.py 'https://{address}:8443/webclient/#kyber={token}' 2>/tmp/flows.err", timeout=None)[1]
+      print("FLOWS stderr\n" + client.execute("grep -a FLOW /tmp/flows.err | cut -c1-400")[1])
+      flows = json.loads(flows_out.strip().splitlines()[-1])
+      print("AUDIO_FLOWS " + json.dumps(flows))
+      for flow in ["handoff", "reconnect_after_drop", "reload_through_portal"]:
+          got = flows.get(flow, {})
+          check(f"audio buffer in the flow {flow} is 200 ms", got.get("target_ms") == 200, json.dumps(got)[:300])
+      # The sidebar's Connect (updateConfig(), as Restart and the settings apply, on the page of a plain
+      # reload, where the sidebar exists) rebuilds the config: it must carry 200 ms.
+      sidebar = flows.get("sidebar_connect", {})
+      check("the config the sidebar's Connect builds has audio_buffer 200", sidebar.get("config_audio_buffer") == [200], json.dumps(sidebar)[:300])
+      direct = flows.get("updateStreamingConfig_direct", {})
+      check("updateStreamingConfig gives 200 ms for an empty sidebar and a cleared field, and keeps the user's value (also 0)",
+            direct == {"empty": [200], "NaN": [200], "user_80": [80], "user_0": [0]}, json.dumps(direct))
+      # The tab frozen and resumed may or may not restart the stream: when it does, it must be 200 ms.
+      if flows.get("tab_frozen_20s", {}).get("target_ms") is not None:
+          check("audio buffer after the tab slept is 200 ms", flows["tab_frozen_20s"]["target_ms"] == 200, json.dumps(flows["tab_frozen_20s"]))
+      else:
+          print("NOTE the frozen tab did not restart the stream:", flows.get("tab_frozen_20s"))
+      check("a plain reload (no handoff) starts no stream", flows.get("plain_reload", {}).get("players_started") == 0, json.dumps(flows.get("plain_reload")))
+      desktop.execute("pkill -f 'wmctrl -r Nextcloud'; pkill -f 'while true; do for x in 100'; true")
+      desktop.execute("as-desktop wmctrl -r Nextcloud -e 0,640,300,728,450")
+      # kycontroller refuses a login for 15 s after a seat was taken over (work/patches/kyctl-seat-takeover.patch):
+      # the flows above ended with one, and the next page's login would be refused.
+      time.sleep(20)
+
       t0 = time.monotonic()
       # By its IPv4 address: the test network is dual-stack and Kyber's data plane listens on IPv4 only
       # (the VM's address from the operator is IPv4 too), so a name that resolves to both would send QUIC to IPv6.
-      address = "${nodes.desktop.networking.primaryIPAddress}"
       client.execute(f"python3 /tmp/browser_probe.py 'https://{address}:8443/webclient/?touch_keyboard=on#kyber={token}' 1200 /tmp/web.png >/tmp/probe.json 2>/tmp/probe.err &")
       desktop.wait_until_succeeds("fetch http://127.0.0.1:8444/state | grep -q '\"attached\": true'", timeout=timedelta(seconds=60))
       print(f"TIME browser start to a client attached: {time.monotonic() - t0:.1f} s")
@@ -361,6 +397,7 @@ let
         rmse = float(measure.stderr.split("(")[1].split(")")[0])
         print(f"SCREENSHOT normalised RMSE {rmse:.3f} (about 0.015 on a still desktop, calibrated by hand)")
       print(f"TIME browser part: {time.monotonic() - t0:.1f} s")
+
       assert not failures, failures
     '';
   };
