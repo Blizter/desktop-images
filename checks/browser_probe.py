@@ -5,6 +5,16 @@ report what it shows.
 Usage: browser_probe.py URL MAX_SECONDS SCREENSHOT.png
 
 Runs until MAX_SECONDS or until the file /tmp/probe.stop exists, then takes the screenshot.
+Meanwhile, a JSON list of steps written to /tmp/probe.cmd (write it elsewhere and rename it in) is
+run in order and answered in /tmp/probe.cmd.out (one result per step), then the command is removed:
+  {"eval": JS}           Runtime.evaluate (awaits a promise, returns the value)
+  {"click": SELECTOR}    a mouse click in the middle of that element (Input.dispatchMouseEvent)
+  {"compose": TEXT}      Input.imeSetComposition: TEXT as the IME's composition, caret at its end
+  {"insert": TEXT}       Input.insertText: TEXT committed, replacing any composition
+  {"key": CODE, "text": T, "name": KEY}  Input.dispatchKeyEvent keyDown (with T) and keyUp, as a hardware key
+  {"keydown": CODE, "text": T, "repeat": BOOL}, {"keyup": CODE}  the two halves (repeat: autoRepeat)
+  {"sleep": SECONDS}
+  {"events": N}          the last N console and network events collected so far
 
 Chromium must already run with --remote-debugging-port=9222. Prints one JSON object on the last
 line: the page's text and canvas sizes at intervals, and the console and network events.
@@ -62,7 +72,7 @@ class Cdp:
             if first & 0x80:
                 return message
 
-    def call(self, method, **params):
+    def send(self, method, **params):
         self.counter += 1
         payload = json.dumps({"id": self.counter, "method": method, "params": params}).encode()
         mask = os.urandom(4)
@@ -75,9 +85,13 @@ class Cdp:
             header += bytes([0x80 | 127]) + struct.pack(">Q", len(payload))
         masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
         self.sock.sendall(header + mask + masked)
+        return self.counter
+
+    def call(self, method, **params):
+        waiting = self.send(method, **params)
         while True:
             answer = json.loads(self._message())
-            if answer.get("id") == self.counter:
+            if answer.get("id") == waiting:
                 return answer
             method = answer.get("method", "")
             params = answer.get("params", {})
@@ -91,6 +105,10 @@ class Cdp:
             elif method == "Log.entryAdded":
                 entry = params.get("entry", {})
                 self.events.append(f"{time.time():.3f} log.{entry.get('level')}: {entry.get('text')} {entry.get('url', '')}"[:400])
+            elif method == "Page.javascriptDialogOpening":
+                # A dialog blocks the page's script (and every Runtime.evaluate): note it and close it.
+                self.events.append(f"{time.time():.3f} dialog {params.get('type')}: {params.get('message')}"[:400])
+                self.send("Page.handleJavaScriptDialog", accept=True)
             elif method == "Network.webSocketCreated" or method == "Network.webTransportCreated":
                 self.events.append(f"{time.time():.3f} {method}: {params.get('url')}")
             elif method == "Network.webTransportClosed":
@@ -109,6 +127,68 @@ SCRIPT = """
 """
 
 
+COMMAND = os.environ.get("PROBE_DIR", "/tmp") + "/probe.cmd"
+
+
+def run_step(cdp, step):
+    if "eval" in step:
+        answer = cdp.call("Runtime.evaluate", expression=step["eval"], returnByValue=True, awaitPromise=True)
+        result = answer.get("result", {})
+        if "exceptionDetails" in result:
+            return {"error": result["exceptionDetails"].get("exception", {}).get("description", "exception")}
+        return {"value": result.get("result", {}).get("value")}
+    if "click" in step:
+        where = cdp.call("Runtime.evaluate", returnByValue=True, expression=(
+            f"(() => {{ const r = document.querySelector({json.dumps(step['click'])}).getBoundingClientRect();"
+            " return [r.left + r.width / 2, r.top + r.height / 2]; })()"))
+        x, y = where["result"]["result"]["value"]
+        for kind in ("mousePressed", "mouseReleased"):
+            cdp.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        return {"at": [x, y]}
+    if "compose" in step:
+        size = len(step["compose"])
+        return cdp.call("Input.imeSetComposition", text=step["compose"], selectionStart=size, selectionEnd=size)
+    if "insert" in step:
+        return cdp.call("Input.insertText", text=step["insert"])
+    if "key" in step:
+        text = step.get("text", "")
+        key = step.get("name") or text or step["key"]
+        down = cdp.call("Input.dispatchKeyEvent", type="keyDown", code=step["key"], key=key, text=text,
+                        windowsVirtualKeyCode=step.get("keyCode", 0))
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", code=step["key"], key=key, windowsVirtualKeyCode=step.get("keyCode", 0))
+        return down
+    if "keydown" in step:
+        text = step.get("text", "")
+        return cdp.call("Input.dispatchKeyEvent", type="keyDown", code=step["keydown"], key=text or step["keydown"],
+                        text=text, autoRepeat=bool(step.get("repeat")))
+    if "keyup" in step:
+        return cdp.call("Input.dispatchKeyEvent", type="keyUp", code=step["keyup"], key=step.get("text") or step["keyup"])
+    if "events" in step:
+        cdp.call("Runtime.evaluate", expression="1")
+        return {"events": cdp.events[-step["events"]:]}
+    if "sleep" in step:
+        time.sleep(step["sleep"])
+        return {}
+    return {"error": f"unknown step {step}"}
+
+
+def run_command(cdp):
+    try:
+        steps = json.load(open(COMMAND))
+    except (OSError, ValueError):
+        return
+    results = []
+    for step in steps:
+        try:
+            results.append(run_step(cdp, step))
+        except Exception as error:  # reported to the test, which decides
+            results.append({"error": repr(error)})
+    with open(COMMAND + ".out.tmp", "w") as handle:
+        json.dump(results, handle)
+    os.rename(COMMAND + ".out.tmp", COMMAND + ".out")
+    os.remove(COMMAND)
+
+
 def main():
     url, seconds, shot = sys.argv[1], float(sys.argv[2]), sys.argv[3]
     connection = http.client.HTTPConnection("127.0.0.1", 9222, timeout=30)
@@ -124,13 +204,19 @@ def main():
     started = time.monotonic()
     printed = 0
     while time.monotonic() - started < seconds and not os.path.exists("/tmp/probe.stop"):
-        time.sleep(2)
-        answer = cdp.call("Runtime.evaluate", expression=SCRIPT, returnByValue=True)
-        value = answer.get("result", {}).get("result", {}).get("value")
-        out["samples"].append({"at": round(time.monotonic() - started), "page": json.loads(value) if value else answer})
-        print(json.dumps(out["samples"][-1]), file=sys.stderr, flush=True)
-        # Events arrive while a call is waiting for its answer: collect them with a cheap call.
-        cdp.call("Runtime.evaluate", expression="1")
+        for _ in range(8):
+            if os.path.exists(COMMAND):
+                run_command(cdp)
+            time.sleep(0.25)
+        try:
+            answer = cdp.call("Runtime.evaluate", expression=SCRIPT, returnByValue=True)
+            value = answer.get("result", {}).get("result", {}).get("value")
+            out["samples"].append({"at": round(time.monotonic() - started), "page": json.loads(value) if value else answer})
+            print(json.dumps(out["samples"][-1]), file=sys.stderr, flush=True)
+            # Events arrive while a call is waiting for its answer: collect them with a cheap call.
+            cdp.call("Runtime.evaluate", expression="1")
+        except socket.timeout:  # a page busy decoding video can answer late: the answer is skipped
+            print("EVENT sample timed out", file=sys.stderr, flush=True)
         for event in cdp.events[printed:]:
             print("EVENT", event, file=sys.stderr, flush=True)
         printed = len(cdp.events)

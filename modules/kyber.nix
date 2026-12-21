@@ -143,6 +143,7 @@ let
       [kynputserver]
       clipboard_allow_copy = ${tomlBool cfg.clipboardCopy}
       clipboard_allow_paste = ${tomlBool cfg.clipboardPaste}
+      unicode_input = ${tomlBool cfg.unicodeInput}
       EOF
 
       # kyavserver (started by kycontroller's watchdog) needs the sound server and the X display.
@@ -210,6 +211,17 @@ in
     jwtAuth = guard "Kyber's JWT backend (a published development key signs its tokens): off.";
     clipboardCopy = guard "Clipboard from the desktop to the viewer: off.";
     clipboardPaste = guard "Clipboard from the viewer to the desktop: off.";
+    unicodeInput = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      readOnly = true;
+      description = ''
+        Characters no key of the desktop's layout makes (a soft keyboard's accents and emoji),
+        typed through a brief change of the X keymap (kynput-xtest-input.patch): on. At most
+        128 at once and 64 a second; the web client also refuses more than 128 per action.
+        Typed text, like a hardware keyboard's: the clipboard stays off.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {

@@ -833,9 +833,10 @@ in
     xdg.icons.enable = true;
     xdg.mime.enable = true;
 
-    # Software rendering for every client (llvmpipe), and fonts whose metrics match Office's.
+    # Software rendering for every client (llvmpipe), fonts whose metrics match Office's, and
+    # colour emoji (the soft keyboard types them).
     hardware.graphics.enable = true;
-    fonts.packages = with pkgs; [ dejavu_fonts liberation_ttf carlito caladea ];
+    fonts.packages = with pkgs; [ dejavu_fonts liberation_ttf carlito caladea noto-fonts-color-emoji ];
     fonts.fontconfig.defaultFonts.sansSerif = [ "DejaVu Sans" ];
 
     # A streamed desktop never blanks, locks, suspends or hibernates; nothing here asks it to.

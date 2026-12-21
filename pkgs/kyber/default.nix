@@ -3,7 +3,7 @@
 # kyber-web (the web client) and kyber (kycontroller, with the other four assembled).
 #
 # Everything the builds fetch is pinned by hash in sources.json, written by update.sh from the
-# commits the Kyber release tags name. The same seven patches as work/Dockerfile are applied
+# commits the Kyber release tags name. The same eight patches as work/Dockerfile are applied
 # (patches/, copied from work/patches). README.md says how to update it.
 {
   lib,
@@ -95,6 +95,7 @@ lib.makeScope newScope (
       kymux = ./patches/kymux-server-certificate.patch;
       webPortalLogin = ./patches/kyber-web-portal-login.patch;
       webAudioBuffer = ./patches/kyber-web-audio-buffer.patch;
+      webSoftKeyboard = ./patches/kyber-web-soft-keyboard.patch;
       txproto = ./patches/txproto-lost-wakeup.patch;
     };
 
