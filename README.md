@@ -53,7 +53,7 @@ explicitly.
 ## NixOS build (work in progress)
 
 The NixOS build is beside the existing Dockerfile/mkosi path; it does not replace or change it.
-It has no CI or release publishing yet (below, the office desktop's section says what a release needs).
+CI for it is `.github/workflows/nix.yml` (see "What the next packages need", Release).
 The office image has been built and tested in VMs (`nixosTest`, QEMU/KVM) only: it has not been
 imported into Incus or booted on a hypervisor. The flake pins `nixos-26.11` and exports:
 
@@ -579,10 +579,16 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   (see "The stream's own UDP port"; tested in `session-dataplane` with 20000). A port outside the range
   stops the desktop from starting. If the operator's `--stream-ports` range changes, so must
   `windbreak.kyber.dataplanePorts`.
-- **Release:** the qcow2 is 2.40 GiB, above GitHub's 2 GiB asset limit. The design's fallback is
-  `oras push ghcr.io/blizter/desktop-office-vm:<version>` with the qcow2 and the metadata tarball as layers,
-  and `oras pull` in the infrastructure pipeline, with both sha256 files checked. The image module and this
-  README must say that the release has no qcow2 asset when it is over the limit, and where it is instead.
+- **Release:** the qcow2 is 2.40 GiB, above GitHub's 2 GiB asset limit, so the office image has **no
+  release asset**. A merge to `main` runs `.github/workflows/nix.yml`: it builds the image on a hosted
+  runner, gates it with the `session-office` VM test, and pushes
+  `ghcr.io/blizter/desktop-office-vm:0.3.0-dev.<run>.g<sha7>` with `oras` and the job's own `GITHUB_TOKEN`
+  (no personal token). Three layers: `desktop-office-vm.qcow2`, `desktop-office-vm-metadata.tar.xz`,
+  `kyber-source-<version>.tar.zst`. Their digests are the files' sha256 (checked), and the manifest
+  annotations carry both sha256s. The job summary has the tag, the manifest digest and the lines for
+  the infrastructure repository to pin. Branch runs build and test and print the manifest, never push.
+  The package starts private (visibility is not inherited from the repository): set it public once in
+  the package settings.
 
 ### Known limits
 

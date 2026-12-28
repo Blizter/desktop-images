@@ -34,6 +34,8 @@ let
       sgdisk --verify incus-test.raw
       rm incus-test.raw "$base.raw"
 
+      # The qcow2 is over GitHub's 2 GiB release-asset limit, so it has no release asset: it is a layer of
+      # ghcr.io/blizter/desktop-office-vm:<version>, with these two sha256 files' values (.github/workflows/nix.yml).
       mkdir metadata
       cat >metadata/metadata.yaml <<EOF
       architecture: ${pkgs.stdenv.hostPlatform.linuxArch}
