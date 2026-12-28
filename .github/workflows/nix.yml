@@ -6,7 +6,7 @@ name: Nix office image
 # `oras push` into an OCI layout on disk, whose manifest is printed and checked, never a registry.
 # Same-repository pull requests are covered by the push to their branch; only a fork's pull request
 # needs the pull_request trigger (a read-only token, no secrets). The first run measures what the
-# release plan asks for: free disk before and after the cleanup, at its lowest, and the time of each
+# release plan asks for: free disk before, at its lowest and after each phase, and the time of each
 # phase (the table in the job summary).
 on:
   push:
@@ -73,19 +73,13 @@ jobs:
           echo "runner: $(nproc) CPUs, $(free -g | awk '/^Mem:/ { print $2 }') GiB RAM"
           ls -l /dev/kvm || true
 
-      # The preinstalled toolchains this build never uses. Failures are ignored: a path that a
-      # runner image drops is not a reason to stop.
-      - name: Free disk
-        run: |
-          .github/scripts/measure.sh "free disk" sudo bash -c '
-            rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-              /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift \
-              /usr/local/lib/node_modules /opt/microsoft /usr/local/share/powershell \
-              /usr/local/julia* /opt/az /usr/share/miniconda
-            docker system prune --all --force >/dev/null 2>&1 || true
-            apt-get clean
-            true
-          '
+      # No disk cleanup: the first run measured 85.9 GiB free on / at the start (the documented
+      # 14 GB is not what this runner has) and a lowest of 96 GiB of 118 after cleanup. Each phase's
+      # free disk is in the table, so a smaller runner shows there. Ubuntu 24.04's AppArmor refuses
+      # unprivileged user namespaces, which the image builder (systemd-repart's unshare) needs
+      # inside the Nix sandbox.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
