@@ -1,0 +1,250 @@
+name: Nix office image
+
+# Builds the NixOS `office` image on a GitHub-hosted runner, gates it with one VM test and, on main
+# only, publishes it to ghcr.io/blizter/desktop-office-vm as an OCI artifact (qcow2, Incus metadata,
+# Kyber source). Branch pushes build and test and stop at a local dry run of the publish: the same
+# `oras push` into an OCI layout on disk, whose manifest is printed and checked, never a registry.
+# Same-repository pull requests are covered by the push to their branch; only a fork's pull request
+# needs the pull_request trigger (a read-only token, no secrets). The first run measures what the
+# release plan asks for: free disk before, at its lowest and after each phase, and the time of each
+# phase (the table in the job summary).
+on:
+  push:
+    branches: ['**'] # not tags: a tag push would start the 1 h build
+    paths:
+      - flake.*
+      - modules/**
+      - pkgs/**
+      - profiles/**
+      - checks/**
+      - work/patches/**
+      - .github/scripts/**
+      - .github/workflows/nix.yml
+  pull_request:
+    paths:
+      - flake.*
+      - modules/**
+      - pkgs/**
+      - profiles/**
+      - checks/**
+      - work/patches/**
+      - .github/scripts/**
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces its older run. On main one run is pending at most (a newer one
+# replaces the pending one), so with quick merges a middle commit may not be published.
+concurrency:
+  group: nix-office-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  office:
+    name: office image
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    # packages: write is used by the publish steps, which run on main only.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ORAS_VERSION: 1.3.6
+      ORAS_SHA256: 66fb0ad7206f3f6fa77ed5b552049d364ccf4b50b1684554f731f76302b52ca0
+      REGISTRY_IMAGE: ghcr.io/blizter/desktop-office-vm
+      # Gate: the smallest check that boots this image as the operator starts it and runs the whole
+      # session (Kyber, keyring, session end, stop sequence). Two test VMs at 6 GiB: 12 of the
+      # runner's 16 GB. desktop-office has three VMs and the dataplane check adds a browser VM.
+      GATE: session-office
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install oras
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/oras.tgz" \
+            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "$ORAS_SHA256  $RUNNER_TEMP/oras.tgz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/oras.tgz" -C /usr/local/bin oras
+          oras version
+
+      # Reads only: the guard's outcomes against a public tag. Main skips it, the publish step uses the guard.
+      - name: Test the tag guard
+        if: github.ref != 'refs/heads/main'
+        run: .github/scripts/tag-guard-test.sh
+
+      - name: Measurements table
+        run: |
+          {
+            echo "## Phases"
+            echo
+            echo "Free disk is on /, which holds the nix store and the build directories."
+            echo
+            echo "| Phase | Time | Free before (GiB) | Free at lowest (GiB) | Free after (GiB) | Lowest free memory (GiB) | Exit |"
+            echo "|---|---|---|---|---|---|---|"
+          } >>"$GITHUB_STEP_SUMMARY"
+          echo "runner: $(nproc) CPUs, $(free -g | awk '/^Mem:/ { print $2 }') GiB RAM"
+          ls -l /dev/kvm || true
+
+      # No disk cleanup: the first run measured 85.9 GiB free on / at the start (the documented
+      # 14 GB is not what this runner has) and a lowest of 96 GiB of 118 after cleanup. Each phase's
+      # free disk is in the table, so a smaller runner shows there. Ubuntu 24.04's AppArmor refuses
+      # unprivileged user namespaces, which the image builder (systemd-repart's unshare) needs
+      # inside the Nix sandbox.
+      # Never move this to a self-hosted runner: it lifts a host-wide restriction, and only an
+      # ephemeral GitHub-hosted VM is thrown away after the job.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            sandbox = true
+            system-features = nixos-test benchmark big-parallel kvm
+            experimental-features = nix-command flakes
+
+      - name: KVM
+        run: |
+          ls -l /dev/kvm
+          test -w /dev/kvm
+          nix config show | grep -E '^(sandbox|system-features|max-jobs|cores) '
+
+      - name: Build the image
+        run: |
+          .github/scripts/measure.sh "build desktop-office-vm" \
+            nix build .#desktop-office-vm --print-build-logs --out-link result-image
+
+      - name: Build the Kyber source tarball
+        run: |
+          .github/scripts/measure.sh "build kyber-source" \
+            nix build .#kyber-source --print-build-logs --out-link result-source
+
+      - name: Gate, the VM test
+        run: |
+          .github/scripts/measure.sh "test $GATE" \
+            nix build ".#checks.x86_64-linux.$GATE" --print-build-logs --no-link
+
+      # Files in the order of the plan's layout. The Kyber source keeps its own name inside the
+      # store: the registry layer is named for this release.
+      - name: Stage the release files
+        id: stage
+        run: |
+          set -euo pipefail
+          version="0.3.0-dev.$GITHUB_RUN_NUMBER.g${GITHUB_SHA::7}"
+          stage="$RUNNER_TEMP/release"
+          mkdir -p "$stage"
+          ls -lL result-image result-source
+          for f in desktop-office-vm.qcow2 desktop-office-vm-metadata.tar.xz \
+            desktop-office-vm.qcow2.sha256 desktop-office-vm-metadata.tar.xz.sha256; do
+            ln -s "$(readlink -f result-image)/$f" "$stage/$f"
+          done
+          ln -s "$(readlink -f result-source)" "$stage/kyber-source-$version.tar.zst"
+          {
+            echo "version=$version"
+            echo "stage=$stage"
+            echo "out=$(readlink -f result-image)"
+          } >>"$GITHUB_OUTPUT"
+
+      # What publishing does, minus the registry: the manifest is built into an OCI layout on disk,
+      # printed, and its layer digests compared with the derivation's sha256 files. On main the
+      # next step copies this very manifest, so its digest is the one that is published.
+      - name: Build the manifest (dry run)
+        id: manifest
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          STAGE: ${{ steps.stage.outputs.stage }}
+          NIX_OUT: ${{ steps.stage.outputs.out }}
+        run: |
+          set -euo pipefail
+          layout="$RUNNER_TEMP/layout"
+          created=$(git log -1 --format=%cI) # the commit's time: a re-run builds the same manifest
+          qcow2_sha=$(cut -d' ' -f1 "$STAGE/desktop-office-vm.qcow2.sha256")
+          meta_sha=$(cut -d' ' -f1 "$STAGE/desktop-office-vm-metadata.tar.xz.sha256")
+          (
+            cd "$STAGE"
+            oras push --oci-layout "$layout:$VERSION" \
+              --artifact-type application/vnd.blizter.desktop-vm-disk \
+              --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --annotation "org.opencontainers.image.version=$VERSION" \
+              --annotation "org.opencontainers.image.created=$created" \
+              --annotation "vnd.blizter.qcow2.sha256=$qcow2_sha" \
+              --annotation "vnd.blizter.metadata.sha256=$meta_sha" \
+              --annotation "vnd.blizter.nix.out=$NIX_OUT" \
+              desktop-office-vm.qcow2:application/x-qemu-disk \
+              desktop-office-vm-metadata.tar.xz:application/x-xz \
+              "kyber-source-$VERSION.tar.zst:application/zstd"
+          )
+          manifest=$(oras manifest fetch --oci-layout "$layout:$VERSION")
+          echo "$manifest" | jq .
+          digest=$(oras manifest fetch --descriptor --oci-layout "$layout:$VERSION" | jq -r .digest)
+          layer() { echo "$manifest" | jq -r --arg t "$1" '.layers[] | select(.annotations["org.opencontainers.image.title"] == $t) | .digest'; }
+          test "$(echo "$manifest" | jq '.layers | length')" = 3
+          test "$(layer desktop-office-vm.qcow2)" = "sha256:$qcow2_sha"
+          test "$(layer desktop-office-vm-metadata.tar.xz)" = "sha256:$meta_sha"
+          test "$(echo "$manifest" | jq -r '.artifactType')" = application/vnd.blizter.desktop-vm-disk
+          {
+            echo "layout=$layout"
+            echo "digest=$digest"
+            echo "qcow2_sha=$qcow2_sha"
+            echo "meta_sha=$meta_sha"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo
+            echo "## Manifest (dry run)"
+            echo
+            echo "- tag \`$VERSION\`, digest \`$digest\`"
+            echo "- layer digests equal the derivation's sha256 files: yes (checked)"
+            echo "- qcow2 sha256 \`$qcow2_sha\`"
+            echo "- metadata sha256 \`$meta_sha\`"
+            echo '```json'
+            echo "$manifest" | jq .
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          LAYOUT: ${{ steps.manifest.outputs.layout }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+          QCOW2_SHA: ${{ steps.manifest.outputs.qcow2_sha }}
+          META_SHA: ${{ steps.manifest.outputs.meta_sha }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/oras-config.json"
+          echo "$TOKEN" | oras login ghcr.io --registry-config "$config" -u "$GITHUB_ACTOR" --password-stdin
+          # A re-run of a main run has the same $VERSION: it never moves a tag that exists.
+          state=$(.github/scripts/tag-guard.sh "$REGISTRY_IMAGE:$VERSION" "$DIGEST" --registry-config "$config")
+          if [ "$state" = same ]; then
+            echo "::notice::$REGISTRY_IMAGE:$VERSION already holds $DIGEST: nothing to publish"
+          else
+            oras cp --registry-config "$config" --from-oci-layout "$LAYOUT:$VERSION" "$REGISTRY_IMAGE:$VERSION"
+          fi
+          remote=$(oras manifest fetch --registry-config "$config" --descriptor "$REGISTRY_IMAGE:$VERSION" | jq -r .digest)
+          test "$remote" = "$DIGEST"
+          rm -f "$config"
+          {
+            echo
+            echo "## Published"
+            echo
+            echo "- \`$REGISTRY_IMAGE:$VERSION\`"
+            echo "- manifest digest \`$DIGEST\`"
+            echo "- qcow2 sha256 \`$QCOW2_SHA\`"
+            echo "- metadata sha256 \`$META_SHA\`"
+            echo "- the package is private until the owner sets it public once (package settings)"
+            echo
+            echo "For \`iac/2-incus/configs/incus.yaml\`:"
+            echo '```yaml'
+            echo "office: { name: desktop-office-vm, tag: $VERSION, digest: \"$DIGEST\" }"
+            echo '```'
+            echo "For \`profiles.yaml\`: \`image: $REGISTRY_IMAGE:$VERSION\`"
+          } >>"$GITHUB_STEP_SUMMARY"
