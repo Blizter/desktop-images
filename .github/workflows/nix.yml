@@ -164,6 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           layout="$RUNNER_TEMP/layout"
+          created=$(git log -1 --format=%cI) # the commit's time: a re-run builds the same manifest
           qcow2_sha=$(cut -d' ' -f1 "$STAGE/desktop-office-vm.qcow2.sha256")
           meta_sha=$(cut -d' ' -f1 "$STAGE/desktop-office-vm-metadata.tar.xz.sha256")
           (
@@ -173,7 +174,7 @@ jobs:
               --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
               --annotation "org.opencontainers.image.version=$VERSION" \
-              --annotation "org.opencontainers.image.created=$(git log -1 --format=%cI)" \
+              --annotation "org.opencontainers.image.created=$created" \
               --annotation "vnd.blizter.qcow2.sha256=$qcow2_sha" \
               --annotation "vnd.blizter.metadata.sha256=$meta_sha" \
               --annotation "vnd.blizter.nix.out=$NIX_OUT" \
