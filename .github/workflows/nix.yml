@@ -10,6 +10,7 @@ name: Nix office image
 # phase (the table in the job summary).
 on:
   push:
+    branches: ['**'] # not tags: a tag push would start the 1 h build
     paths:
       - flake.*
       - modules/**
@@ -17,7 +18,7 @@ on:
       - profiles/**
       - checks/**
       - work/patches/**
-      - .github/scripts/measure.sh
+      - .github/scripts/**
       - .github/workflows/nix.yml
   pull_request:
     paths:
@@ -27,14 +28,15 @@ on:
       - profiles/**
       - checks/**
       - work/patches/**
-      - .github/scripts/measure.sh
+      - .github/scripts/**
       - .github/workflows/nix.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a branch replaces its older run; main runs queue, each one publishes.
+# A newer push to a branch replaces its older run. On main one run is pending at most (a newer one
+# replaces the pending one), so with quick merges a middle commit may not be published.
 concurrency:
   group: nix-office-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -59,6 +61,22 @@ jobs:
       GATE: session-office
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install oras
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/oras.tgz" \
+            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "$ORAS_SHA256  $RUNNER_TEMP/oras.tgz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/oras.tgz" -C /usr/local/bin oras
+          oras version
+
+      # Reads only: the guard's outcomes against a public tag. Main skips it, the publish step uses the guard.
+      - name: Test the tag guard
+        if: github.ref != 'refs/heads/main'
+        run: .github/scripts/tag-guard-test.sh
 
       - name: Measurements table
         run: |
@@ -78,6 +96,8 @@ jobs:
       # free disk is in the table, so a smaller runner shows there. Ubuntu 24.04's AppArmor refuses
       # unprivileged user namespaces, which the image builder (systemd-repart's unshare) needs
       # inside the Nix sandbox.
+      # Never move this to a self-hosted runner: it lifts a host-wide restriction, and only an
+      # ephemeral GitHub-hosted VM is thrown away after the job.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -132,15 +152,6 @@ jobs:
             echo "out=$(readlink -f result-image)"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Install oras
-        run: |
-          set -euo pipefail
-          curl -fsSLo "$RUNNER_TEMP/oras.tgz" \
-            "https://github.com/oras-project/oras/releases/download/v$ORAS_VERSION/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
-          echo "$ORAS_SHA256  $RUNNER_TEMP/oras.tgz" | sha256sum -c -
-          sudo tar -xzf "$RUNNER_TEMP/oras.tgz" -C /usr/local/bin oras
-          oras version
-
       # What publishing does, minus the registry: the manifest is built into an OCI layout on disk,
       # printed, and its layer digests compared with the derivation's sha256 files. On main the
       # next step copies this very manifest, so its digest is the one that is published.
@@ -162,7 +173,7 @@ jobs:
               --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
               --annotation "org.opencontainers.image.version=$VERSION" \
-              --annotation "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --annotation "org.opencontainers.image.created=$(git log -1 --format=%cI)" \
               --annotation "vnd.blizter.qcow2.sha256=$qcow2_sha" \
               --annotation "vnd.blizter.metadata.sha256=$meta_sha" \
               --annotation "vnd.blizter.nix.out=$NIX_OUT" \
@@ -210,7 +221,13 @@ jobs:
           set -euo pipefail
           config="$RUNNER_TEMP/oras-config.json"
           echo "$TOKEN" | oras login ghcr.io --registry-config "$config" -u "$GITHUB_ACTOR" --password-stdin
-          oras cp --registry-config "$config" --from-oci-layout "$LAYOUT:$VERSION" "$REGISTRY_IMAGE:$VERSION"
+          # A re-run of a main run has the same $VERSION: it never moves a tag that exists.
+          state=$(.github/scripts/tag-guard.sh "$REGISTRY_IMAGE:$VERSION" "$DIGEST" --registry-config "$config")
+          if [ "$state" = same ]; then
+            echo "::notice::$REGISTRY_IMAGE:$VERSION already holds $DIGEST: nothing to publish"
+          else
+            oras cp --registry-config "$config" --from-oci-layout "$LAYOUT:$VERSION" "$REGISTRY_IMAGE:$VERSION"
+          fi
           remote=$(oras manifest fetch --registry-config "$config" --descriptor "$REGISTRY_IMAGE:$VERSION" | jq -r .digest)
           test "$remote" = "$DIGEST"
           rm -f "$config"

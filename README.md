@@ -587,6 +587,9 @@ listens on IPv4 only, and a name that resolved to both sent QUIC to IPv6 and was
   `kyber-source-<version>.tar.zst`. Their digests are the files' sha256 (checked), and the manifest
   annotations carry both sha256s. The job summary has the tag, the manifest digest and the lines for
   the infrastructure repository to pin. Branch runs build and test and print the manifest, never push.
+  On `main` one run builds and at most one waits: with several quick merges a middle commit may not be
+  published (intended). A published tag never moves: a re-run of a main run that already published
+  skips the push, and one that finds the tag on another digest fails.
   The package starts private (visibility is not inherited from the repository): set it public once in
   the package settings.
 
