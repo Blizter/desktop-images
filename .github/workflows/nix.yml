@@ -209,6 +209,32 @@ jobs:
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
 
+      # Branch runs only, so a flag or argument error never reaches main first. (1) The copy into a second
+      # OCI layout on disk: the same `oras cp` as the publish, a local target, and the digest must not
+      # change. (2) The publish script itself against a registry that is not there: the copy fails
+      # to connect, which proves oras accepted every flag; an unknown flag or command would say so.
+      - name: Exercise the publish copy
+        if: github.ref != 'refs/heads/main'
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          LAYOUT: ${{ steps.manifest.outputs.layout }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          copy="$RUNNER_TEMP/layout-copy"
+          oras cp --from-oci-layout "$LAYOUT:$VERSION" --to-oci-layout "$copy:$VERSION"
+          test "$(oras manifest fetch --descriptor --oci-layout "$copy:$VERSION" | jq -r .digest)" = "$DIGEST"
+          echo '{}' >"$RUNNER_TEMP/empty-config.json"
+          if out=$(.github/scripts/publish-copy.sh "$LAYOUT:$VERSION" localhost:1/none:v "$RUNNER_TEMP/empty-config.json" 2>&1); then
+            echo "the copy to localhost:1 cannot succeed: $out" >&2
+            exit 1
+          fi
+          echo "$out"
+          if grep -qiE 'unknown (flag|command|shorthand)|invalid argument|accepts' <<<"$out"; then
+            echo "::error::oras did not accept the publish copy's flags" >&2
+            exit 1
+          fi
+
       - name: Publish to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
@@ -227,7 +253,7 @@ jobs:
           if [ "$state" = same ]; then
             echo "::notice::$REGISTRY_IMAGE:$VERSION already holds $DIGEST: nothing to publish"
           else
-            oras cp --registry-config "$config" --from-oci-layout "$LAYOUT:$VERSION" "$REGISTRY_IMAGE:$VERSION"
+            .github/scripts/publish-copy.sh "$LAYOUT:$VERSION" "$REGISTRY_IMAGE:$VERSION" "$config"
           fi
           remote=$(oras manifest fetch --registry-config "$config" --descriptor "$REGISTRY_IMAGE:$VERSION" | jq -r .digest)
           test "$remote" = "$DIGEST"
